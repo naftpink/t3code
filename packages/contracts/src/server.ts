@@ -41,8 +41,13 @@ import {
   ServerSettingsWirePatch,
   SparseServerSettings,
   decodeSparseServerSettings,
+  SettingsFileFault,
 } from "./settings.ts";
+import { SecretProviderDescriptor } from "./secretProvider.ts";
 import { DesktopUpdateChannelSchema } from "./ipc.ts";
+import { PluginOperationInput, ServerFeaturePlugin } from "./plugins.ts";
+import { ThreadKindIdentity } from "./threadPolicy.ts";
+import { LocalProviderInstallPointer } from "./desktopBootstrap.ts";
 
 const KeybindingsMalformedConfigIssue = Schema.Struct({
   kind: Schema.Literal("keybindings.malformed-config"),
@@ -55,11 +60,38 @@ const KeybindingsInvalidEntryIssue = Schema.Struct({
   index: Schema.Number,
 });
 
-export const ServerConfigIssue = Schema.Union([
+/** The server runs on default settings because it cannot accept settings.json. */
+export const SettingsRejectedIssue = Schema.Struct({
+  kind: Schema.Literal("settings.rejected"),
+  ...SettingsFileFault.fields,
+  /** When the server first saw this fault, in epoch ms, so a client can hide one episode. */
+  since: Schema.Number,
+  /** Sent only to sessions that may change settings. */
+  path: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type SettingsRejectedIssue = typeof SettingsRejectedIssue.Type;
+
+export const KeybindingsConfigIssue = Schema.Union([
   KeybindingsMalformedConfigIssue,
   KeybindingsInvalidEntryIssue,
 ]);
+export type KeybindingsConfigIssue = typeof KeybindingsConfigIssue.Type;
+
+export const ServerConfigIssue = Schema.Union([
+  ...KeybindingsConfigIssue.members,
+  SettingsRejectedIssue,
+]);
 export type ServerConfigIssue = typeof ServerConfigIssue.Type;
+
+/** Replaces one file's issues; an update about one file says nothing about the other. */
+export const replaceServerConfigIssues = (
+  issues: ReadonlyArray<ServerConfigIssue>,
+  file: "keybindings" | "settings",
+  next: ReadonlyArray<ServerConfigIssue>,
+): ReadonlyArray<ServerConfigIssue> => [
+  ...issues.filter((issue) => !issue.kind.startsWith(`${file}.`)),
+  ...next,
+];
 
 const ServerConfigIssues = ForwardCompatibleArray(ServerConfigIssue);
 
@@ -284,6 +316,14 @@ export const TextGenerationOperation = Schema.Literals([
 ]);
 export type TextGenerationOperation = typeof TextGenerationOperation.Type;
 
+export const ProviderPreparationPresets = Schema.Array(
+  Schema.Struct({
+    id: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/)),
+    label: TrimmedNonEmptyString.check(Schema.isMaxLength(128), Schema.isPattern(/^[^\p{Cc}]+$/u)),
+  }),
+).check(Schema.isMaxLength(64));
+export type ProviderPreparationPresets = typeof ProviderPreparationPresets.Type;
+
 export const McpStartupFailure = Schema.Struct({
   name: Schema.String,
   canDisable: Schema.Boolean,
@@ -297,6 +337,14 @@ export const McpStartupFailure = Schema.Struct({
 export type McpStartupFailure = typeof McpStartupFailure.Type;
 
 export const ServerProvider = Schema.Struct({
+  /** Last successful prepared catalog. Driver health is reported separately. */
+  preparationCatalog: Schema.optionalKey(
+    Schema.Struct({
+      selection: TrimmedNonEmptyString.check(Schema.isMaxLength(257)),
+      endpoint: PositiveInt,
+      modelCount: NonNegativeInt,
+    }),
+  ),
   mcpStartupFailures: Schema.optionalKey(Schema.Array(McpStartupFailure)),
   // Only instanceId is stable enough for provider routing.
   instanceId: ProviderInstanceId,
@@ -1134,11 +1182,21 @@ export const ServerFeatureFlags = Schema.Struct({
 export type ServerFeatureFlags = typeof ServerFeatureFlags.Type;
 
 export const ServerProviderPlugin = Schema.Struct({
+  preparationPresets: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        driverKinds: Schema.Array(ProviderDriverKind),
+        choices: ProviderPreparationPresets,
+      }),
+    ),
+  ),
   pluginId: TrimmedNonEmptyString,
   releaseId: TrimmedNonEmptyString,
   hostApiVersion: TrimmedNonEmptyString,
   driverKinds: Schema.Array(ProviderDriverKind),
   available: Schema.Boolean,
+  /** The plugin comes from a new source and waits for the user. Written for users. */
+  heldReason: Schema.optionalKey(Schema.String),
 });
 export type ServerProviderPlugin = typeof ServerProviderPlugin.Type;
 
@@ -1155,6 +1213,17 @@ export const ServerConfig = Schema.Struct({
   issues: ServerConfigIssues,
   providers: ServerProviders,
   providerPlugins: Schema.optionalKey(Schema.Array(ServerProviderPlugin)),
+  featurePlugins: Schema.optionalKey(ForwardCompatibleArray(ServerFeaturePlugin)),
+  /** The kind a default of `"distribution"` selects; absent when the distribution declares none. */
+  distributionThreadPolicyDefault: Schema.optionalKey(ThreadKindIdentity),
+  /**
+   * Whether a new thread can use the distribution's default now; false when none is declared.
+   * Omitted while its plugin is starting. An older server always omits it, so an absent default
+   * then means unknown.
+   */
+  distributionThreadPolicyDefaultAvailable: Schema.optionalKey(Schema.Boolean),
+  /** Present when this server hosts scoped plugin preview sessions the caller may read. */
+  pluginPreviews: Schema.optionalKey(Schema.Boolean),
   availableEditors: ForwardCompatibleArray(EditorId),
   remoteOpenTargets: Schema.optionalKey(ForwardCompatibleArray(RemoteOpenTarget)),
   /** Hints only; verify each address answers as this environment. */
@@ -1187,6 +1256,9 @@ export const ServerConfig = Schema.Struct({
   featureFlags: Schema.optionalKey(ServerFeatureFlags),
   /** Settings patches may carry `secretProviders`; older servers drop the key without an error. */
   secretProviderSettings: Schema.optionalKey(Schema.Boolean),
+  secretProviderCatalog: Schema.optionalKey(
+    Schema.Array(SecretProviderDescriptor).check(Schema.isMaxLength(128)),
+  ),
   /** Secret settings may point at a secret provider; older servers drop the reference. */
   secretReferences: Schema.optionalKey(Schema.Boolean),
   /** A secret request card may be answered with a secret provider reference. */
@@ -1213,7 +1285,7 @@ export const ServerConfig = Schema.Struct({
   environmentThemes: Schema.optional(Schema.Array(EnvironmentTheme)),
   /** Stream-only and opt-in; the source stream emits the current set on subscribe. */
   usageLimitSources: Schema.optional(UsageLimitSourceSnapshots),
-  /** Bundled pstack skills, offered by every provider; present only while `settings.pstackEnabled`. */
+  /** Skills from the pstack plugin, offered by every provider; present only while it runs and `settings.pstackEnabled`. */
   pstackSkills: Schema.optionalKey(Schema.Array(ServerProviderSkill)),
   /** Stream-only and opt-in, like `usageLimitSources`; absent while there is none. */
   hostPressure: Schema.optional(HostPressure),
@@ -1360,6 +1432,8 @@ export type ServerConfigProviderStatusDeltasPayload =
 
 export const ServerConfigSettingsUpdatedPayload = Schema.Struct({
   settings: ServerSettingsFullWire,
+  /** Every settings file issue, sent only when they changed. Older servers never send it. */
+  issues: Schema.optionalKey(ServerConfigIssues),
 });
 export type ServerConfigSettingsUpdatedPayload = typeof ServerConfigSettingsUpdatedPayload.Type;
 
@@ -1581,6 +1655,76 @@ export const ServerProviderUpdateInput = Schema.Struct({
 });
 export type ServerProviderUpdateInput = typeof ServerProviderUpdateInput.Type;
 
+export const ProviderPluginManagementInput = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("status") }),
+  Schema.Struct({ action: Schema.Literal("add"), url: Schema.String }),
+  Schema.Struct({ action: Schema.Literal("disable") }),
+  Schema.Struct({ action: Schema.Literal("rollback") }),
+]);
+export type ProviderPluginManagementInput = typeof ProviderPluginManagementInput.Type;
+
+export const ProviderPluginManagementResult = Schema.Struct({
+  plugins: Schema.Array(
+    Schema.Struct({
+      pluginId: Schema.String,
+      releaseId: Schema.String,
+      enabled: Schema.Boolean,
+      title: Schema.optionalKey(Schema.String),
+      description: Schema.optionalKey(Schema.String),
+      origin: Schema.optionalKey(Schema.String),
+      unavailable: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  canRollback: Schema.Boolean,
+  overridden: Schema.Boolean,
+});
+export type ProviderPluginManagementResult = typeof ProviderPluginManagementResult.Type;
+
+export class ProviderPluginManagementError extends Schema.TaggedError<ProviderPluginManagementError>()(
+  "ProviderPluginManagementError",
+  { message: Schema.String },
+) {}
+
+const FeatureCompanionPin = LocalProviderInstallPointer.fields.lockSha256;
+const FeaturePluginId = PluginOperationInput.fields.pluginId;
+
+export const FeatureCompanionManagementInput = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("status") }),
+  Schema.Struct({ action: Schema.Literal("enable"), manifestSha256: FeatureCompanionPin }),
+  Schema.Struct({ action: Schema.Literal("disable"), pluginId: FeaturePluginId }),
+  /** Send only to hosts whose status says canUninstall. */
+  Schema.Struct({ action: Schema.Literal("uninstall"), pluginId: FeaturePluginId }),
+  Schema.Struct({ action: Schema.Literal("rollback") }),
+  /** Starts a plugin again. Only for one whose catalog entry says `startup.canRetry`. */
+  Schema.Struct({ action: Schema.Literal("retry"), pluginId: FeaturePluginId }),
+]);
+export type FeatureCompanionManagementInput = typeof FeatureCompanionManagementInput.Type;
+
+export const FeatureCompanionManagementResult = Schema.Struct({
+  releases: Schema.Array(
+    Schema.Struct({ title: Schema.String, manifestSha256: FeatureCompanionPin }),
+  ),
+  companions: Schema.Array(
+    Schema.Struct({
+      pluginId: FeaturePluginId,
+      releaseId: Schema.String,
+      manifestSha256: FeatureCompanionPin,
+      enabled: Schema.Boolean,
+      unavailable: Schema.optionalKey(Schema.Literal(true)),
+    }),
+  ),
+  canRollback: Schema.Boolean,
+  /** Absent from hosts that can only disable a companion. */
+  canUninstall: Schema.optionalKey(Schema.Literal(true)),
+  overridden: Schema.Boolean,
+});
+export type FeatureCompanionManagementResult = typeof FeatureCompanionManagementResult.Type;
+
+export class FeatureCompanionManagementError extends Schema.TaggedError<FeatureCompanionManagementError>()(
+  "FeatureCompanionManagementError",
+  { message: Schema.String },
+) {}
+
 export class ServerProviderUpdateError extends Schema.TaggedError<ServerProviderUpdateError>()(
   "ServerProviderUpdateError",
   {
@@ -1668,6 +1812,15 @@ export const ServerSelfUpdateProgressEvent = Schema.Union([
   }),
 ]);
 export type ServerSelfUpdateProgressEvent = typeof ServerSelfUpdateProgressEvent.Type;
+
+export class ServerRestartError extends Schema.TaggedError<ServerRestartError>()(
+  "ServerRestartError",
+  { reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
 
 export class ServerSelfUpdateError extends Schema.TaggedError<ServerSelfUpdateError>()(
   "ServerSelfUpdateError",

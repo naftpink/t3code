@@ -19,8 +19,9 @@ const easOwner = repoEnv.T3CODE_MOBILE_EAS_OWNER?.trim() || "pingdotgg";
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
 const runtimeVersionPolicy =
-  process.env.MOBILE_VERSION_POLICY ??
-  (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
+  (process.env.MOBILE_VERSION_POLICY as
+    | Extract<ExpoConfig["runtimeVersion"], object>["policy"]
+    | undefined) ?? (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
 
 const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
@@ -339,6 +340,9 @@ const config: ExpoConfig = {
     favicon: variant.assets.appIcon,
   },
   plugins: [
+    ...(repoEnv.EXPO_PUBLIC_T3CODE_NATIVE_PLUGINS?.trim()
+      ? ["./plugins/withNativeFederation.cjs"]
+      : []),
     "expo-asset",
     [
       "expo-font",

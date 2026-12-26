@@ -411,6 +411,8 @@ export const PullRequestListEntry = Schema.Struct({
   url: TrimmedNonEmptyString,
   author: Schema.NullOr(PullRequestActor),
   headBranch: GitRefName,
+  /** Absent where the host's listing does not name the head commit. */
+  headSha: Schema.optional(TrimmedNonEmptyString),
   baseBranch: GitRefName,
   state: PullRequestState,
   isDraft: Schema.Boolean,
@@ -686,6 +688,22 @@ export const PullRequestReportStateInput = Schema.Struct({
 });
 export type PullRequestReportStateInput = typeof PullRequestReportStateInput.Type;
 
+const PullRequestCommitSha = Schema.String.check(
+  Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+);
+export const isPullRequestCommitSha = Schema.is(PullRequestCommitSha);
+
+/**
+ * Commits named by the same host reply that listed a set of checks: `targetSha` is the commit whose
+ * checks were listed and `baseSha` the base that reply reported. A head from another read never
+ * stands in for either.
+ */
+export const PullRequestChecksRevisions = Schema.Struct({
+  targetSha: PullRequestCommitSha,
+  baseSha: Schema.optional(PullRequestCommitSha),
+});
+export type PullRequestChecksRevisions = typeof PullRequestChecksRevisions.Type;
+
 /** The host's merge queue letting go of a pull request without merging it, newest first. */
 export const PullRequestMergeQueueRemoval = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -728,6 +746,8 @@ export const PullRequestDetail = Schema.Struct({
   reviewers: Schema.Array(PullRequestActor),
   labels: Schema.Array(PullRequestLabel),
   checks: Schema.Array(PullRequestCheck),
+  /** Where `checks` came from; absent when the read that listed them named no commit. */
+  checksRevisions: Schema.optional(PullRequestChecksRevisions),
   mergeCapabilities: PullRequestMergeCapabilities,
   viewer: Schema.optional(TrimmedNonEmptyString),
   baseComparison: Schema.optional(PullRequestBaseComparison),
@@ -753,6 +773,8 @@ export const PullRequestChecks = Schema.Struct({
   observedAt: Schema.optional(Schema.Finite),
   state: PullRequestState,
   checks: Schema.Array(PullRequestCheck),
+  /** Absent when the host's checks reply named no commit, as with hosts that do not report one. */
+  revisions: Schema.optional(PullRequestChecksRevisions),
   workflowApprovalsRequired: Schema.optional(NonNegativeInt),
 });
 export type PullRequestChecks = typeof PullRequestChecks.Type;
@@ -833,6 +855,41 @@ export type PullRequestDiffFileContentsResult = typeof PullRequestDiffFileConten
 const MAX_FILE_PATH_LENGTH = 4096;
 // Preserve filename whitespace so viewed marks match host paths.
 const FilePath = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(MAX_FILE_PATH_LENGTH));
+
+export const PULL_REQUEST_REVISION_FILE_MAX_BYTES = 256 * 1024;
+
+const ReviewSide = Schema.Literals(["base", "head"]);
+const ReviewCommit = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i));
+const ReviewPath = FilePath.check(
+  Schema.makeFilter(
+    (path) =>
+      !path.startsWith("~/") &&
+      !/[\\:\p{Cc}]/u.test(path) &&
+      path.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
+    { message: "Expected a repository-relative file path." },
+  ),
+);
+export const PullRequestRevisionFileInput = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  host: TrimmedNonEmptyString,
+  repository: PullRequestRef.fields.repository,
+  number: PullRequestRef.fields.number,
+  expectedAccountId: PullRequestRef.fields.expectedAccountId,
+  side: ReviewSide,
+  commit: ReviewCommit,
+  path: ReviewPath,
+});
+export type PullRequestRevisionFileInput = typeof PullRequestRevisionFileInput.Type;
+
+export const PullRequestRevisionFileResult = Schema.Union([
+  Schema.Struct({
+    text: Schema.String.check(Schema.isMaxLength(PULL_REQUEST_REVISION_FILE_MAX_BYTES)),
+    reviewed: Schema.Struct({ side: ReviewSide, commit: ReviewCommit, path: ReviewPath }),
+  }),
+  Schema.Struct({ status: Schema.Literals(["unavailable", "too-large"]) }),
+]);
+export type PullRequestRevisionFileResult = typeof PullRequestRevisionFileResult.Type;
 
 export const PullRequestFileViewedState = Schema.Literals(["unviewed", "viewed", "dismissed"]);
 export type PullRequestFileViewedState = typeof PullRequestFileViewedState.Type;

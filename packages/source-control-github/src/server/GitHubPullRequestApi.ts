@@ -16,6 +16,7 @@ import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -30,6 +31,8 @@ import * as Stream from "effect/Stream";
 import {
   resolvePullRequestAuthorFilter,
   PositiveInt,
+  PULL_REQUEST_REVISION_FILE_MAX_BYTES,
+  PullRequestRevisionFileInput,
   PullRequestMergeMethod,
   TrimmedNonEmptyString,
   type PullRequestAction,
@@ -153,6 +156,8 @@ import {
   type ProviderChangeRequestActivity,
   type ProviderRemarkCursor,
   type ProviderChangeRequestSummary,
+  type ProviderReviewedFileInput,
+  type ProviderReviewedFileResult,
   type ProviderCheckLog,
   type ProviderCheckReference,
   type ProviderCheckRerun,
@@ -666,7 +671,13 @@ export class GitHubPullRequestApi extends Context.Service<
     }) => Effect.Effect<
       Pick<
         GitHubPullRequestCore,
-        "state" | "checks" | "headSha" | "headBranch" | "headRepositoryOwner" | "isCrossRepository"
+        | "state"
+        | "checks"
+        | "checksRevisions"
+        | "headSha"
+        | "headBranch"
+        | "headRepositoryOwner"
+        | "isCrossRepository"
       >,
       GitHubPullRequestApiError
     >;
@@ -762,6 +773,10 @@ export class GitHubPullRequestApi extends Context.Service<
       { readonly oldContents: string; readonly newContents: string },
       GitHubPullRequestApiError
     >;
+
+    readonly getReviewedFile: (
+      input: ProviderReviewedFileInput,
+    ) => Effect.Effect<ProviderReviewedFileResult, GitHubPullRequestApiError>;
 
     readonly getPullRequestFilesViewed: (input: {
       readonly cwd: string;
@@ -1167,6 +1182,50 @@ const decodeMergeBase = Schema.decodeUnknownOption(
   ),
 );
 
+const GitHubObjectId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
+const isGitHubObjectId = Schema.is(GitHubObjectId);
+const isReviewPath = Schema.is(PullRequestRevisionFileInput.fields.path);
+
+const GitHubTreeRef = Schema.Struct({ sha: GitHubObjectId });
+const decodeReviewedComparison = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      merge_base_commit: Schema.Struct({
+        sha: GitHubObjectId,
+        commit: Schema.Struct({ tree: GitHubTreeRef }),
+      }),
+      files: Schema.Array(
+        Schema.Struct({
+          filename: Schema.String,
+          previous_filename: Schema.optional(Schema.String),
+          status: Schema.String,
+        }),
+      ),
+    }),
+  ),
+);
+const decodeReviewedCommit = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ sha: GitHubObjectId, tree: GitHubTreeRef })),
+);
+const decodeReviewedTree = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      sha: GitHubObjectId,
+      truncated: Schema.Literal(false),
+      tree: Schema.Array(
+        Schema.Struct({
+          path: Schema.String,
+          mode: Schema.String,
+          type: Schema.String,
+          sha: GitHubObjectId,
+        }),
+      ),
+    }),
+  ),
+);
+const headFileStatuses = new Set(["added", "modified", "renamed", "copied", "changed"]);
+const baseFileStatuses = new Set(["modified", "changed", "removed"]);
+
 const GRAPHQL_MERGE_METHODS = { merge: "MERGE", squash: "SQUASH", rebase: "REBASE" } as const;
 const GITHUB_MERGE_METHODS = ["merge", "squash", "rebase"] as const;
 
@@ -1216,6 +1275,7 @@ export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const fileSystem = yield* FileSystem.FileSystem;
+  const digest = yield* Digest.Digest;
   const revalidateChecks = yield* makeChecksRevalidator;
   const getCheckFailure = yield* makeGitHubCheckFailureReader;
   const client = yield* GraphQLClient.make(PullRequestGraphQLGroup).pipe(
@@ -1723,13 +1783,107 @@ export const make = Effect.gen(function* () {
       return { oldContents, newContents };
     });
 
+  const getReviewedFile: GitHubPullRequestApi["Service"]["getReviewedFile"] = Effect.fn(
+    "GitHubPullRequestApi.getReviewedFile",
+  )(function* (input) {
+    const unavailable = { status: "unavailable" } as const;
+    const { side, path } = input;
+    const commit = input.commit.toLowerCase();
+    if ((side !== "base" && side !== "head") || !isGitHubObjectId(commit) || !isReviewPath(path))
+      return unavailable;
+
+    const { owner, name } = parseRepositorySelector(input.repository);
+    const root = `repos/${owner}/${name}`;
+    const request = {
+      host: input.host,
+      operation: "getReviewedFile",
+      timeout: DIFF_TIMEOUT,
+    };
+    const readRefs = Effect.suspend(() =>
+      api.rest({ ...request, path: `${root}/pulls/${input.number}` }),
+    ).pipe(
+      Effect.map((response) =>
+        response.truncated || response.invalidUtf8
+          ? undefined
+          : Option.getOrUndefined(decodeRevisionRefs(response.body)),
+      ),
+    );
+    const refs = yield* readRefs;
+    const base = refs?.base?.sha;
+    const head = refs?.head?.sha;
+    if (!isGitHubObjectId(base) || !isGitHubObjectId(head) || (side === "head" && head !== commit))
+      return unavailable;
+
+    // Only the first comparison page includes the changed paths.
+    const comparison = yield* api.rest({
+      ...request,
+      path: `${root}/compare/${base}...${head}?per_page=1&page=1`,
+      maxResponseBytes: DIFF_MAX_OUTPUT_BYTES,
+    });
+    if (comparison.truncated || comparison.invalidUtf8) return unavailable;
+    const compared = Option.getOrUndefined(decodeReviewedComparison(comparison.body));
+    if (compared === undefined || (side === "base" && compared.merge_base_commit.sha !== commit))
+      return unavailable;
+    const changed = compared.files.some((file) =>
+      side === "base"
+        ? file.status === "renamed"
+          ? file.previous_filename === path
+          : file.filename === path && baseFileStatuses.has(file.status)
+        : file.filename === path && headFileStatuses.has(file.status),
+    );
+    if (!changed) return unavailable;
+
+    let treeId = compared.merge_base_commit.commit.tree.sha;
+    if (side === "head") {
+      const response = yield* api.rest({ ...request, path: `${root}/git/commits/${head}` });
+      if (response.truncated || response.invalidUtf8) return unavailable;
+      const headCommit = Option.getOrUndefined(decodeReviewedCommit(response.body));
+      if (headCommit?.sha !== head) return unavailable;
+      treeId = headCommit.tree.sha;
+    }
+
+    // Resolve the file's mode and blob from the pinned tree. The contents API can follow symlinks.
+    const treeResponse = yield* api.rest({
+      ...request,
+      path: `${root}/git/trees/${treeId}?recursive=1`,
+      maxResponseBytes: DIFF_MAX_OUTPUT_BYTES,
+    });
+    if (treeResponse.truncated || treeResponse.invalidUtf8) return unavailable;
+    const tree = Option.getOrUndefined(decodeReviewedTree(treeResponse.body));
+    if (tree?.sha !== treeId) return unavailable;
+    const entry = tree.tree.find((entry) => entry.path === path);
+    if (entry?.type !== "blob" || (entry.mode !== "100644" && entry.mode !== "100755"))
+      return unavailable;
+
+    const response = yield* api.rest({
+      ...request,
+      accept: "application/vnd.github.raw+json",
+      path: `${root}/git/blobs/${entry.sha}`,
+      maxResponseBytes: PULL_REQUEST_REVISION_FILE_MAX_BYTES,
+    });
+    const size = Buffer.byteLength(response.body);
+    if (response.truncated || size > PULL_REQUEST_REVISION_FILE_MAX_BYTES)
+      return { status: "too-large" };
+    if (response.invalidUtf8 || response.body.includes("\0")) return unavailable;
+    const actual = yield* digest.digestHex(
+      Digest.sha1,
+      new TextEncoder().encode(`blob ${size}\0${response.body}`),
+    );
+    if (actual !== entry.sha) return unavailable;
+    const confirmed = yield* readRefs;
+    return confirmed?.base?.sha === base && confirmed?.head?.sha === head
+      ? { text: response.body }
+      : unavailable;
+  });
+
   /** Older Enterprise servers may lack `isRequired`. */
   const asksRequired = (host: string) => host.toLowerCase() === "github.com";
 
   /**
    * Every check context of the head commit, a page at a time, for a rollup the detail read cut at
-   * its first hundred. Each page names the head it read, so a push mid-walk fails rather than
-   * mixing two revisions' checks.
+   * its first hundred. Each page names the head and rollup commit it read, so a push mid-walk fails
+   * rather than mixing two revisions' checks. The checks stay valid if only the base moves, but no
+   * single base describes them.
    */
   const readAllCheckContexts = Effect.fn("GitHubPullRequestApi.readAllCheckContexts")(function* (
     input: Parameters<GitHubPullRequestApi["Service"]["getPullRequestDetail"]>[0],
@@ -1740,6 +1894,7 @@ export const make = Effect.gen(function* () {
     const { owner, name } = parseRepositorySelector(input.repository);
     const target = { ...input, operation, allowReserve };
     const contexts = [...first.contexts];
+    let sameBase = true;
     let after = first.nextCursor;
     for (let page = 1; after !== null && page < CHECK_CONTEXT_PAGES; page++) {
       const result = yield* client
@@ -1752,18 +1907,31 @@ export const make = Effect.gen(function* () {
         })
         .pipe(graphql(target));
       const next = toPullRequestCheckContextsPage(result);
-      if (next === null || next.headSha !== first.headSha) {
+      if (
+        next === null ||
+        next.headSha !== first.headSha ||
+        next.checksRevisions?.targetSha !== first.checksRevisions?.targetSha
+      ) {
         return yield* readError(
           input.cwd,
           operation,
           new Error("Pull request head changed while reading checks."),
         );
       }
-      if (next.nextCursor === after) return { ...first, contexts, truncated: true };
+      sameBase &&= next.checksRevisions?.baseSha === first.checksRevisions?.baseSha;
+      if (next.nextCursor === after) break;
       contexts.push(...next.contexts);
       after = next.nextCursor;
     }
-    return { ...first, contexts, truncated: first.nextCursor === null || after !== null };
+    return {
+      ...first,
+      ...(!sameBase &&
+        first.checksRevisions && {
+          checksRevisions: { targetSha: first.checksRevisions.targetSha },
+        }),
+      contexts,
+      truncated: first.nextCursor === null || after !== null,
+    };
   });
 
   const getPullRequestChecks: GitHubPullRequestApi["Service"]["getPullRequestChecks"] = Effect.fn(
@@ -1802,6 +1970,7 @@ export const make = Effect.gen(function* () {
       headRepositoryOwner: all.headRepositoryOwner,
       isCrossRepository: all.isCrossRepository,
       checks: pullRequestChecksFromContexts(all.contexts).checks,
+      ...(all.checksRevisions === undefined ? {} : { checksRevisions: all.checksRevisions }),
     };
   });
 
@@ -1925,6 +2094,7 @@ export const make = Effect.gen(function* () {
                     Effect.map((all) => ({
                       ...core,
                       ...pullRequestChecksFromContexts(all.contexts),
+                      ...(all.checksRevisions && { checksRevisions: all.checksRevisions }),
                       checksTruncated: all.truncated,
                     })),
                   ),
@@ -2792,6 +2962,7 @@ export const make = Effect.gen(function* () {
     }),
 
     getPullRequestDiffFileContents,
+    getReviewedFile,
 
     getReviewThreadComments: Effect.fn("GitHubPullRequestApi.getReviewThreadComments")(
       function (input, mode) {

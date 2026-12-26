@@ -27,6 +27,14 @@ import {
   TextGeneratorRequestError,
 } from "./textGeneratorDrivers.ts";
 
+/** A feature runner with the instructions saved on the same generator configuration it dispatches
+ * with. */
+export type FeatureRunner = TextGenerationOperations.Runner<"generateFeature"> & {
+  readonly featureInstructions?: string;
+  /** Fails once the generator's saved configuration differs. Check it in `beforeDispatch`. */
+  readonly checkConfig: Effect.Effect<void, TextGenerationError>;
+};
+
 /** Text generators configured in settings: model APIs that generate text but cannot run agents. */
 export class TextGenerators extends Context.Service<
   TextGenerators,
@@ -35,6 +43,8 @@ export class TextGenerators extends Context.Service<
     readonly runner: (
       id: ProviderInstanceId,
     ) => Effect.Effect<TextGenerationOperations.Runner | undefined>;
+    /** Runs each request's `beforeDispatch` after resolving credentials, immediately before sending. */
+    readonly featureRunner: (id: ProviderInstanceId) => Effect.Effect<FeatureRunner | undefined>;
     readonly listModels: (
       input: ListTextGeneratorModelsInput,
     ) => Effect.Effect<ListTextGeneratorModelsResult, TextGeneratorError>;
@@ -88,23 +98,38 @@ export const make = Effect.gen(function* () {
   });
 
   const runnerFor =
-    (config: TextGeneratorConfig): TextGenerationOperations.Runner =>
+    (
+      config: TextGeneratorConfig,
+    ): TextGenerationOperations.Runner<TextGenerationOperations.Operation> =>
     (request) => {
       const driver = TEXT_GENERATOR_DRIVERS[config.kind];
       const label = generatorLabel(config);
       return connect(config).pipe(
         Effect.flatMap((connection) =>
-          driver.generate(connection, request.modelSelection.model, request.prompt),
+          (request.beforeDispatch ?? Effect.void).pipe(
+            Effect.andThen(
+              Effect.suspend(() =>
+                driver.generate(
+                  connection,
+                  request.modelSelection.model,
+                  request.prompt,
+                  request.maxOutputTokens,
+                  request.operation === "generateFeature",
+                ),
+              ),
+            ),
+          ),
         ),
         Effect.provideService(HttpClient.HttpClient, http),
-        Effect.mapError(
-          (error) =>
-            new TextGenerationError({
-              operation: request.operation,
-              detail: error.detail,
-              ...(error.kind === undefined ? {} : { kind: error.kind }),
-              cause: error,
-            }),
+        Effect.mapError((error) =>
+          error._tag === "TextGenerationError"
+            ? error
+            : new TextGenerationError({
+                operation: request.operation,
+                detail: error.detail,
+                ...(error.kind === undefined ? {} : { kind: error.kind }),
+                cause: error,
+              }),
         ),
         Effect.flatMap((text) => TextGenerationOperations.decodeJsonReply(request, label, text)),
       );
@@ -113,17 +138,39 @@ export const make = Effect.gen(function* () {
   const runner = Effect.fn("TextGenerators.runner")(function* (id: ProviderInstanceId) {
     const config = yield* readConfig(id).pipe(Effect.orElseSucceed(() => undefined));
     if (config === undefined) return undefined;
-    const label = generatorLabel(config);
-    if (!config.enabled) {
-      return ((request) =>
-        Effect.fail(
-          new TextGenerationError({
-            operation: request.operation,
-            detail: `${label} is off. Turn it on in Settings → Providers.`,
-          }),
-        )) satisfies TextGenerationOperations.Runner;
-    }
-    return runnerFor(config);
+    if (config.enabled) return runnerFor(config);
+    return ((request) =>
+      Effect.fail(
+        new TextGenerationError({
+          operation: request.operation,
+          detail: `${generatorLabel(config)} is off. Turn it on in Settings → Providers.`,
+        }),
+      )) satisfies TextGenerationOperations.Runner<TextGenerationOperations.Operation>;
+  });
+
+  const featureRunner = Effect.fn("TextGenerators.featureRunner")(function* (
+    id: ProviderInstanceId,
+  ) {
+    const config = yield* readConfig(id).pipe(Effect.orElseSucceed(() => undefined));
+    if (!config?.enabled) return undefined;
+    const changed = (cause?: TextGeneratorRequestError) =>
+      new TextGenerationError({
+        operation: "generateFeature",
+        detail: cause?.detail ?? "The model API settings changed.",
+        ...(cause && { cause }),
+      });
+    const checkConfig = readConfig(id).pipe(
+      Effect.mapError(changed),
+      Effect.flatMap((current) =>
+        Equal.equals(current, config) ? Effect.void : Effect.fail(changed()),
+      ),
+    );
+    return Object.assign(runnerFor(config), {
+      checkConfig,
+      ...(config.featureInstructions !== undefined && {
+        featureInstructions: config.featureInstructions,
+      }),
+    });
   });
 
   const listModels = Effect.fn("TextGenerators.listModels")(
@@ -190,7 +237,7 @@ export const make = Effect.gen(function* () {
     Effect.mapError((error) => new TextGeneratorError({ detail: error.detail })),
   );
 
-  return TextGenerators.of({ runner, listModels });
+  return TextGenerators.of({ runner, featureRunner, listModels });
 });
 
 export const layer = Layer.effect(TextGenerators, make).pipe(

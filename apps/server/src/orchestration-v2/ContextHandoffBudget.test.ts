@@ -1,5 +1,5 @@
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it } from "effect-rstest";
 import {
   ProjectId,
   EnvironmentId,
@@ -111,6 +111,53 @@ const handoff: OrchestrationV2ContextHandoff = {
 };
 
 describe("handoff budget", () => {
+  it.effect("never drops an oversized transition or replays its text from a stored handoff", () =>
+    Effect.gen(function* () {
+      const writes: OrchestrationV2ContextHandoff[] = [];
+      const input = {
+        providerThread,
+        handoffs: [handoff],
+        budget: 16_384,
+        alreadyDeliveredItemIds: new Set<string>(),
+        persist: (item: OrchestrationV2ContextHandoff) =>
+          Effect.sync(() => {
+            writes.push(decodeHandoff(item));
+          }),
+      };
+      const oversized = yield* Effect.flip(
+        deliverContextHandoffs({
+          ...input,
+          transitionSummary: "界".repeat(6000),
+        }),
+      );
+      assert.equal(oversized._tag, "ContextHandoffBudgetError");
+      assert.lengthOf(writes, 0);
+      const delivery = yield* deliverContextHandoffs({
+        ...input,
+        transitionSummary: "one-use summary",
+      });
+      assert.include(delivery.context, "one-use summary");
+      assert.notInclude(delivery.context, messages[0]!.text);
+      yield* delivery.delivered;
+      const saved = writes.at(-1)!;
+      assert.deepEqual(
+        saved.delivery?.summarizedItemIds,
+        messages.map((item) => item.itemId),
+      );
+      assert.notInclude(JSON.stringify(writes), "one-use summary");
+      const replay = yield* deliverContextHandoffs({
+        ...input,
+        handoffs: [saved],
+        providerThread: { ...providerThread, nativeThreadRef: null },
+      });
+      assert.notInclude(replay.context, "one-use summary");
+      assert.deepEqual(
+        replay.messages.map((item) => item.itemId),
+        messages.map((item) => item.itemId),
+      );
+    }),
+  );
+
   it("measures a native conversation by the turns still in it", () => {
     const report = (
       ordinal: number,
@@ -170,6 +217,30 @@ describe("handoff budget", () => {
         nativeThreadRef: { ...providerThread.nativeThreadRef!, nativeId: "native:fresh" },
       }),
     );
+  });
+
+  it("keeps settled retry coverage on live copies and drops it on an early replacement", () => {
+    const itemId = messages[0]!.itemId;
+    const covered = (nativeHistory: OrchestrationV2ProviderThread["nativeHistory"]) =>
+      nativeContextHistory(
+        {
+          thread,
+          runs: [],
+          attempts: [],
+          providerTurns: [],
+          contextHandoffs: [
+            {
+              ...handoff,
+              delivery: { status: "inline", nativeThreadId: "before-copy", itemIds: [itemId] },
+            },
+          ],
+        },
+        { ...providerThread, nativeHistory },
+      ).coveredItemIds.has(itemId);
+    assert.isTrue(covered({ origin: "before-copy" }));
+    assert.isFalse(covered({ origin: "before-copy", replacing: "after-copy" }));
+    assert.isFalse(covered({ origin: "unrelated" }));
+    assert.isFalse(covered(undefined));
   });
 
   it("keeps old preview handoffs readable and delivery history off the wire", () => {
@@ -1243,6 +1314,59 @@ describe("handoff delivery", () => {
       }),
   );
 
+  it.effect("restores pending history when the host refuses before native injection", () =>
+    Effect.gen(function* () {
+      const original: OrchestrationV2ContextHandoff = {
+        ...handoff,
+        summaryText: "Original handoff",
+        delivery: {
+          status: "injected",
+          nativeThreadId: "previous",
+          itemIds: [messages[0]!.itemId],
+        },
+      };
+      let durable = original;
+      let views = 0;
+      let injections = 0;
+      const input = {
+        providerThread,
+        budget: 16_000,
+        alreadyDeliveredItemIds: new Set<string>(),
+        onDelivered: () =>
+          Effect.sync(() => {
+            views++;
+          }),
+        inject: () =>
+          Effect.sync(() => {
+            injections++;
+            return true;
+          }),
+        persist: (value: OrchestrationV2ContextHandoff) =>
+          Effect.sync(() => {
+            durable = value;
+          }),
+      };
+      const refused = yield* deliverContextHandoffs({
+        ...input,
+        handoffs: [durable],
+        authorizeInject: Effect.gen(function* () {
+          assert.equal(durable.delivery?.status, "pending");
+          return yield* Effect.fail("generation retired");
+        }),
+      }).pipe(Effect.flip);
+      assert.equal(refused, "generation retired");
+      assert.equal(injections, 0);
+      assert.equal(views, 0);
+      assert.deepEqual(durable, original);
+      const delivered = yield* deliverContextHandoffs({ ...input, handoffs: [durable] });
+      yield* delivered.unsent;
+      yield* deliverContextHandoffs({ ...input, handoffs: [durable] });
+      assert.equal(injections, 1);
+      assert.equal(views, 1);
+      assert.equal(durable.delivery?.status, "injected");
+    }),
+  );
+
   it.effect("does not redeliver after ambiguous injection failure", () =>
     Effect.gen(function* () {
       let durable = handoff;
@@ -1551,6 +1675,59 @@ describe("handoff delivery", () => {
       assert.include(context, "RECENT");
       assert.notInclude(context, "Replaced earlier spans");
       assert.notInclude(context, "Not shown here");
+    }),
+  );
+
+  it.effect("judges a plugin summary by its sources, not by its wording", () =>
+    Effect.gen(function* () {
+      const history = Array.from({ length: 30 }, (_, index) =>
+        message(`item:plugin-${index}`, index % 2 === 0 ? "user" : "assistant", "x".repeat(700)),
+      );
+      const ids = (from: number, to: number) =>
+        history.slice(from, to).map((entry) => entry.itemId);
+      let calls = 0;
+      let current = true;
+      let receipt = "";
+      const delivery = yield* deliverContextHandoffs({
+        handoffs: [
+          { ...handoff, history: { messages: history, coverage: "Coverage.", omittedItems: 0 } },
+        ],
+        providerThread,
+        budget: 16_000,
+        alreadyDeliveredItemIds: new Set(),
+        // A saved summary with facts makes the delivery look saved summaries up again.
+        summaries: () =>
+          Effect.succeed([
+            {
+              id: summaryId,
+              ...summaryScope,
+              coveredItemIds: ids(12, 20),
+              text: "SAVED",
+              knowledgeFactIds: [ProjectFactId.make("fact:saved")],
+            },
+          ]),
+        pluginSummaries: () =>
+          Effect.sync(() => [
+            {
+              pluginId: "example/memory",
+              text: `Wording ${++calls}`,
+              coveredItemIds: ids(4, 12),
+              isCurrent: Effect.sync(() => current),
+            },
+          ]),
+        persist: ({ summaryText }) =>
+          Effect.sync(() => {
+            receipt = summaryText;
+          }),
+      });
+      assert.include(delivery.context, "SAVED");
+      assert.include(delivery.context, "Wording 1");
+      assert.include(receipt, "with a summary from the plugin example/memory.");
+      yield* delivery.revalidate;
+      assert.equal(calls, 1);
+      current = false;
+      const error = yield* Effect.flip(delivery.checkPluginSummaries);
+      assert.deepEqual(error.stalePluginIds, ["example/memory"]);
     }),
   );
 

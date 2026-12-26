@@ -19,7 +19,7 @@ import {
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "effect-rstest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -97,6 +97,11 @@ describe("orchestration V2 wire projection", () => {
         id: threadId,
         projectId: ProjectId.make("project-shell-budget"),
         title: "Shell payload budget",
+        policy: {
+          kind: { pluginId: "example/policy", localId: "review", contractVersion: "1" },
+          revision: 3,
+          configVersion: 1,
+        },
         providerInstanceId: ProviderInstanceId.make("codex"),
         modelSelection: null,
         runtimeMode: "full-access",
@@ -138,6 +143,8 @@ describe("orchestration V2 wire projection", () => {
 
     const shell = threadShellFromProjection(projection);
 
+    expect(shell.policyKind).toEqual(projection.thread.policy?.kind);
+    expect(shell).not.toHaveProperty("policy");
     expect(shell.latestVisibleMessage).toBeNull();
     expect(JSON.stringify(shell).length).toBeLessThan(2_000);
   });
@@ -337,6 +344,22 @@ describe("orchestration V2 wire projection", () => {
     expect(JSON.stringify(projected)).not.toContain("PRIVATE_BODY");
     expect(event.payload.output).toBe(output);
     expect(projectDomainEventForWire(projected)).toEqual(projected);
+  });
+
+  it("keeps a thread policy's configuration out of live events", () => {
+    const policy = {
+      kind: { pluginId: "example/policy", localId: "review", contractVersion: "1" },
+      configVersion: 1,
+      revision: 2,
+    };
+    const projected = projectDomainEventForWire({
+      id: EventId.make("policy-event"),
+      type: "thread.policy-summary-bound",
+      threadId: base.threadId,
+      occurredAt: base.updatedAt,
+      payload: { previousRevision: 1, policy, config: { prompt: "PRIVATE_CONFIG" } },
+    });
+    expect(projected.payload).toEqual({ previousRevision: 1, policy });
   });
 });
 

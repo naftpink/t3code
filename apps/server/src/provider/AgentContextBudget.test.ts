@@ -8,7 +8,7 @@ import * as ExternalHistory from "../project/externalHistory/ExternalHistory.ts"
 import * as ToolSearch from "../orchestration-v2/ToolSearch.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { expect, it } from "effect-rstest";
 import { ProviderInstanceId } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolverCore from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -32,6 +32,7 @@ import * as CloudManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
 import * as GitManager from "../git/GitManager.ts";
@@ -105,7 +106,6 @@ import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts"
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
 import * as DocumentText from "./DocumentText.ts";
@@ -297,6 +297,7 @@ const layerVcsStatusAndTasks = Layer.mergeAll(
 ).pipe(Layer.provideMerge(layerGitWorkflow));
 
 const layerRuntime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(SessionStore.layer),
   Layer.provideMerge(PeerLinks.layerSsh),
   Layer.provideMerge(layerVcsStatusAndTasks),
 );
@@ -323,10 +324,7 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provide(
     Layer.mergeAll(
       ToolSearch.layer,
-      CodeIntelligence.layer.pipe(
-        Layer.provide(GitVcsDriver.layerVcs),
-        Layer.provide(WorkspaceEntries.layer),
-      ),
+      CodeIntelligence.layer,
       FileHistory.layer,
       ConversationSummaries.layer,
       ExternalHistory.layer,

@@ -8,6 +8,7 @@ import {
   ScheduledTaskError,
   ScheduledTaskId,
   ThreadId,
+  ThreadPolicyRefusal,
   ScheduledTaskWebhookDeliveryId,
   type ScheduledTaskDeleteInput,
   type ScheduledTaskDeleteResult,
@@ -53,10 +54,13 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import { restartCutReason } from "@t3tools/provider-core/server/subagentProjection";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as AgentRequest from "../persistence/AgentRequest.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -67,6 +71,7 @@ import {
 } from "../orchestration-v2/Orchestrator.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -113,6 +118,7 @@ const directRunFireKey = (taskId: ScheduledTaskId, startedAt: DateTime.DateTime,
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
+const isThreadPolicyRefusal = Schema.is(ThreadPolicyRefusal);
 const isOrchestratorThreadMovedError = Schema.is(OrchestratorThreadMovedError);
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
 const GATE_TIMEOUT = "60 seconds";
@@ -439,6 +445,9 @@ function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
   if (isThreadLaunchError(failure) && typeof failure.cause === "string") {
     return failure.cause;
   }
+  if (isThreadLaunchError(failure) && isThreadPolicyRefusal(failure.cause)) {
+    return failure.cause.message;
+  }
   return errorMessage(failure);
 }
 
@@ -563,6 +572,7 @@ export const layer = Layer.effect(
     const outcomeWatches = yield* FiberMap.make<ScheduledTaskId>();
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const secretRequests = yield* SecretRequests.SecretRequests;
+    const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
@@ -773,7 +783,9 @@ export const layer = Layer.effect(
         readonly secretChanged: boolean;
       },
     ) =>
-      sql<{ task_id: string }>`
+      AgentRequest.noteWrite.pipe(
+        Effect.andThen(
+          sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
           task_id,
           title,
@@ -874,7 +886,8 @@ export const layer = Layer.effect(
             ELSE scheduled_tasks.webhook_secret
           END
         RETURNING task_id
-      `.pipe(
+      `,
+        ),
         Effect.mapError((cause) =>
           taskError("Could not save schedule task.", { taskId: task.id, cause }),
         ),
@@ -899,7 +912,9 @@ export const layer = Layer.effect(
         );
 
     const markRunning = (id: ScheduledTaskId, startedAtIso: string, webhookDeliveryId?: string) =>
-      sql<{ task_id: string }>`
+      AgentRequest.noteWrite.pipe(
+        Effect.andThen(
+          sql<{ task_id: string }>`
         UPDATE scheduled_tasks
         SET updated_at = ${startedAtIso},
             last_run_at = ${startedAtIso},
@@ -911,7 +926,8 @@ export const layer = Layer.effect(
             pending_outcome_message_id = NULL
         WHERE task_id = ${id}
         RETURNING task_id
-      `.pipe(
+      `,
+        ),
         Effect.mapError((cause) =>
           taskError("Could not mark schedule task as running.", { taskId: id, cause }),
         ),
@@ -935,7 +951,9 @@ export const layer = Layer.effect(
         readonly messageId: MessageId;
       } | null;
     }) =>
-      sql`
+      AgentRequest.noteWrite.pipe(
+        Effect.andThen(
+          sql`
         UPDATE scheduled_tasks
         SET updated_at = ${input.completedAtIso},
             ${input.disable ? sql`enabled = 0,` : sql``}
@@ -950,7 +968,8 @@ export const layer = Layer.effect(
           AND last_run_status = 'running'
           AND last_run_at = ${input.startedAtIso}
         RETURNING task_id
-      `.pipe(
+      `,
+        ),
         Effect.map((rows) => rows.length > 0),
         Effect.mapError((cause) =>
           taskError("Could not record schedule task run.", { taskId: input.id, cause }),
@@ -972,6 +991,7 @@ export const layer = Layer.effect(
         const reread = yield* Effect.result(findTask(task.id));
         if (Result.isSuccess(reread) && reread.success === null) return;
         const source = Result.isSuccess(reread) && reread.success !== null ? reread.success : task;
+        yield* AgentRequest.noteWrite;
         yield* sql`
           UPDATE scheduled_tasks
           SET last_run_status = 'failed',
@@ -1064,6 +1084,7 @@ export const layer = Layer.effect(
     // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
     const bindThread = Effect.fn("ScheduledTaskService.bindThread")(
       function* (task: ScheduledTask, threadId: ThreadId) {
+        yield* AgentRequest.noteWrite;
         yield* sql`
           UPDATE scheduled_tasks SET thread_id = ${threadId}
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
@@ -1295,6 +1316,7 @@ export const layer = Layer.effect(
         );
         const error =
           latestRootProviderFailure(run, turnItems)?.message ??
+          restartCutReason(turnItems, run.id) ??
           (run.status === "completed"
             ? "The turn ended without reading this prompt."
             : UNSUCCESSFUL_RUN_ERRORS[run.status]);
@@ -1548,7 +1570,20 @@ export const layer = Layer.effect(
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
 
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
+        const request = yield* AgentRequest.Current;
+        if (request?.tool === "run_scheduled_task_now" && trigger === "manual")
+          yield* sql
+            .withTransaction(
+              markRunning(active.id, startedAtIso).pipe(
+                Effect.andThen(request.commit({ taskId: active.id, threadId: null })),
+              ),
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                taskError("Could not start the run.", { taskId: active.id, cause }),
+              ),
+            );
+        else if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
         else
           yield* sql
             .withTransaction(
@@ -1828,6 +1863,7 @@ export const layer = Layer.effect(
         rescheduledTo: next,
       });
       // `task` can be a stale batch snapshot; a run or edit since then already moved the row on.
+      yield* AgentRequest.noteWrite;
       const updated = yield* sql`
         UPDATE scheduled_tasks
         SET next_run_at = ${next},
@@ -2197,91 +2233,142 @@ export const layer = Layer.effect(
           : input.schedule.type === "once"
             ? { type: "once", runAt: iso(DateTime.makeUnsafe(input.schedule.runAt)) }
             : input.schedule;
-      let webhook;
-      if (input.schedule.type === "webhook") {
-        const existing = existingTask === null ? null : yield* findWebhookCredentials(id);
-        const token = existing?.token ?? (yield* newWebhookToken);
-        const signature = input.schedule.type === "webhook" ? input.schedule.signature : null;
-        // A secretRef is a value the user entered for an agent; this
-        // save consumes it, so it cannot be used again. A replay of a
-        // save that already used it keeps the secret that save stored.
-        const replay = input.commandId !== undefined && existing?.secret != null;
-        const fromRef =
-          signature?.secretRef === undefined
-            ? undefined
-            : yield* secretRequests
-                .consume({ ref: signature.secretRef, projectId: input.projectId })
-                .pipe(
-                  Effect.catch((error) =>
-                    replay ? Effect.void : Effect.fail(taskError(error.message, { taskId: id })),
-                  ),
-                );
-        // A ref, when given, is the only source: a plain secret sent
-        // alongside it must not replace what a replayed save stored.
-        const provided = signature?.secretRef === undefined ? signature?.secret : fromRef;
-        const secret = signature == null ? null : (provided ?? existing?.secret ?? null);
-        const secretChanged = signature == null || provided !== undefined || existing === null;
+      const signature = input.schedule.type === "webhook" ? input.schedule.signature : null;
+      const secretRef = signature?.secretRef;
+      const existingWebhook =
+        input.schedule.type === "webhook" && existingTask !== null
+          ? yield* findWebhookCredentials(id)
+          : null;
+      const token =
+        input.schedule.type === "webhook"
+          ? (existingWebhook?.token ?? (yield* newWebhookToken))
+          : null;
+      const caller = Option.getOrUndefined(
+        yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      )?.thread;
+      const save = Effect.fn("ScheduledTaskService.saveUpsert")(function* <E>(
+        fromRef: string | undefined,
+        validate: Effect.Effect<void, E>,
+      ) {
+        // A ref is the only source when supplied; a replay cannot substitute a plain secret.
+        const provided = secretRef === undefined ? signature?.secret : fromRef;
+        const secret = signature == null ? null : (provided ?? existingWebhook?.secret ?? null);
+        const webhook = {
+          token,
+          secret,
+          secretChanged: signature == null || provided !== undefined || existingWebhook === null,
+        };
         if (signature != null && secret === null) {
           return yield* taskError("A webhook signature check needs a signing secret.", {
             taskId: id,
           });
         }
-        webhook = { token, secret, secretChanged };
-      } else {
-        webhook = { token: null, secret: null, secretChanged: true };
-      }
-      const workspaceStrategy = yield* resolveWorkspaceStrategy(
-        input.projectId,
-        input.workspaceStrategy,
-      );
-      const scheduleUnchanged =
-        existingTask !== null &&
-        existingTask.enabled === input.enabled &&
-        isSameSchedule(existingTask.schedule, schedule);
-      if (!scheduleUnchanged)
-        yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
-      const gateScript =
-        input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
-      const task: ScheduledTask = {
-        id,
-        title: input.title,
-        prompt: input.prompt,
-        enabled: input.enabled,
-        schedule,
+        const workspaceStrategy = yield* resolveWorkspaceStrategy(
+          input.projectId,
+          input.workspaceStrategy,
+        );
+        const scheduleUnchanged =
+          existingTask !== null &&
+          existingTask.enabled === input.enabled &&
+          isSameSchedule(existingTask.schedule, schedule);
+        if (!scheduleUnchanged)
+          yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
+        const gateScript =
+          input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
+        const task: ScheduledTask = {
+          id,
+          title: input.title,
+          prompt: input.prompt,
+          enabled: input.enabled,
+          schedule,
+          projectId: input.projectId,
+          threadId,
+          threadMode,
+          sendMode: input.sendMode ?? existingTask?.sendMode ?? "queue",
+          workspaceStrategy,
+          modelSelection: input.modelSelection,
+          runtimeMode: input.runtimeMode,
+          interactionMode: input.interactionMode,
+          createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
+          creationSource: input.creationSource ?? "web",
+          createdAt: existingTask?.createdAt ?? iso(now),
+          updatedAt: iso(now),
+          nextRunAt: scheduleUnchanged
+            ? existingTask.nextRunAt
+            : nextRunAt({ enabled: input.enabled, schedule }, now),
+          lastRunAt: existingTask?.lastRunAt ?? null,
+          lastRunStatus: existingTask?.lastRunStatus ?? "never",
+          lastRunError: existingTask?.lastRunError ?? null,
+          ...(existingTask?.lastRunQueued === true ? { lastRunQueued: true } : {}),
+          ...(existingTask?.lastRunInProgress === true ? { lastRunInProgress: true } : {}),
+          runCount: existingTask?.runCount ?? 0,
+          ...(gateScript == null ? {} : { gateScript }),
+        };
+        const write = Effect.gen(function* () {
+          yield* validate;
+          const save = saveTask(
+            task,
+            input.requireExisting === true,
+            input.sendMode,
+            scheduleUnchanged ? existingTask.schedule : null,
+            threadId === null && input.unbindThread === true
+              ? (existingTask?.threadId ?? null)
+              : null,
+            webhook,
+          );
+          const request = yield* AgentRequest.Current;
+          yield* request?.tool === "schedule_task"
+            ? sql
+                .withTransaction(save.pipe(Effect.andThen(request.commit({ scheduledTaskId: id }))))
+                .pipe(
+                  Effect.mapError((cause) =>
+                    isScheduledTaskError(cause)
+                      ? cause
+                      : taskError("Could not save schedule task.", { taskId: id, cause }),
+                  ),
+                )
+            : save;
+        });
+        // Stop owns this same lock. Vault reads and workspace lookups must finish before taking it.
+        yield* secretRef !== undefined && caller !== undefined
+          ? executor.withLock(caller.threadId, write)
+          : write;
+        yield* notifyChanged;
+        return { task: (yield* findTask(id)) ?? task };
+      });
+      if (secretRef === undefined) return yield* save(undefined, Effect.void);
+
+      const destination = {
+        kind: "scheduled-task",
         projectId: input.projectId,
-        threadId,
-        threadMode,
-        // Omitted keeps the stored mode, so clients and tools that predate it keep it on re-save.
-        sendMode: input.sendMode ?? existingTask?.sendMode ?? "queue",
-        workspaceStrategy,
-        modelSelection: input.modelSelection,
-        runtimeMode: input.runtimeMode,
-        interactionMode: input.interactionMode,
-        createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
-        creationSource: input.creationSource ?? "web",
-        createdAt: existingTask?.createdAt ?? iso(now),
-        updatedAt: iso(now),
-        nextRunAt: scheduleUnchanged
-          ? existingTask.nextRunAt
-          : nextRunAt({ enabled: input.enabled, schedule }, now),
-        lastRunAt: existingTask?.lastRunAt ?? null,
-        lastRunStatus: existingTask?.lastRunStatus ?? "never",
-        lastRunError: existingTask?.lastRunError ?? null,
-        ...(existingTask?.lastRunQueued === true ? { lastRunQueued: true } : {}),
-        ...(existingTask?.lastRunInProgress === true ? { lastRunInProgress: true } : {}),
-        runCount: existingTask?.runCount ?? 0,
-        ...(gateScript == null ? {} : { gateScript }),
-      };
-      yield* saveTask(
-        task,
-        input.requireExisting === true,
-        input.sendMode,
-        scheduleUnchanged ? existingTask.schedule : null,
-        threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
-        webhook,
-      );
-      yield* notifyChanged;
-      return { task: (yield* findTask(id)) ?? task };
+        taskId: id,
+      } as const;
+      return yield* secretRequests
+        .withConsumed(
+          [
+            {
+              ref: secretRef,
+              projectId: input.projectId,
+              destination,
+              ...(caller === undefined ? {} : { caller }),
+            },
+          ],
+          (values, validate, destinations) => {
+            const value = values[0];
+            const bound = destinations[0];
+            return value === undefined ||
+              bound?.kind !== "scheduled-task" ||
+              bound.taskId !== id ||
+              bound.projectId !== input.projectId
+              ? taskError("Could not use the webhook signing secret.", { taskId: id })
+              : save(value, validate);
+          },
+        )
+        .pipe(
+          Effect.catchTags({
+            SecretRequestError: (error) => taskError(error.message, { taskId: id }),
+          }),
+        );
     });
 
     const setEnabled: ScheduledTaskService["Service"]["setEnabled"] = Effect.fn(

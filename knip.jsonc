@@ -14,9 +14,9 @@
         ".github/scripts/thread-transfer-report.cjs",
         ".github/scripts/pr-limits.cjs",
         ".github/scripts/test-delta.cjs",
+        ".github/**/*.test.cjs",
+        "rstack.config.ts",
       ],
-      "vite": { "entry": [".github/**/*.test.cjs"] },
-      "vitest": { "entry": [".github/**/*.test.cjs"] },
     },
     "evals": {
       // The grader loads these answers by path, as the server loads a definitions file.
@@ -33,11 +33,22 @@
       "entry": [
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
+        // The Expo fixture installs outside the workspace and Metro discovers these entries by path.
+        "fixtures/expo-federation/verify.mjs",
+        "fixtures/expo-federation/{host,remote}/{index,metro.config}.js",
+        "fixtures/expo-federation/remote/{Panel,label}.js",
+        // The independent SDK commands and their isolated build inputs run by path.
+        "check-feature-sdk-archive.ts",
+        "export-feature-sdk.ts",
+        "fixtures/feature-sdk-consumer/{build,isolate}.mjs",
+        "fixtures/feature-sdk-consumer/src/{feature.ts,ui.mjs}",
+        "pack-feature-sdk.ts",
         "knip-schemas.ts",
         "linux-after-pack.ts",
         "mobile-behavior/fake-fx.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
+        "check-native-federation-device.ts",
         // e2e loads its config and the scenarios by path, and starts the app script.
         "e2e.config.ts",
         "prove-scenario.ts",
@@ -46,6 +57,9 @@
         "sign-macos.ts",
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
+        // The server build runs the first by path, and that bundles the second by path.
+        "t3-api/{build,testing}.ts",
+        "smoke-policy-recovery.ts",
         "verify-windows-desktop-artifact.ts",
       ],
       // The `t3` npm package's files: copied into the package, never imported.
@@ -54,16 +68,25 @@
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.
       "entry": [
+        "rstack.config.ts",
+        "src/testUtils/*.setup.ts",
+        "stories/*.story.ts",
         "src/bin.ts!",
         "src/claude-history-worker.ts!",
-        "src/project/knowledge/codeIntelligenceWorkerThread.ts!",
+        "scripts/check-thread-continuation-runtime.ts",
         "scripts/cli.ts",
+        "scripts/check-feature-preview-runtime.ts",
+        "scripts/check-peekaboo-companion.ts",
+        "scripts/check-peekaboo-window.ts",
         "scripts/fetch-expo-schema.ts",
         "scripts/probe-claude-fork-local-rollback-replay.ts",
         "scripts/replay-project-memory.ts",
+        "scripts/seed-feature-scoring-smoke.ts",
         "scripts/update-test-shard-weights.ts",
         "scripts/verify-background-live.ts",
         "src/provider/testFixtures/*.mjs",
+        // TLA-ts checks these models from disk.
+        "src/**/*.tla.ts",
         // graphqlgen reads its config.
         "graphql.config.ts",
       ],
@@ -87,6 +110,7 @@
     "apps/desktop": {
       // Electron loads these bundles by filename rather than importing them.
       "entry": [
+        "rstack.config.ts",
         "gnome-extension/extension.js!",
         "src/backend/DesktopBackendRecoveryWorker.ts!",
         "src/electron/WindowsForegroundFocusWorker.ts!",
@@ -102,19 +126,24 @@
         "src/preview-pip-preload.ts!",
         "src/mac-permission-preload.ts!",
         "src/preview/Annotation.css!",
+        // Models for the TLA-ts command line.
+        "src/**/*.tla.ts",
       ],
       // The injected runtime resolves Playwright by string; release tooling runs
       // electron-builder from this workspace, outside its package scripts.
       "ignoreDependencies": ["playwright-core", "electron-builder"],
     },
     "apps/web": {
-      // Rsbuild loads the HMR resolver by path. Evidence fixtures run under Node.
+      // Rsbuild loads the HMR resolver by path. Evidence fixtures run under Node. The plugin
+      // host fixture names its Federation entries by path.
       "entry": [
         "src/epubPreviewMain.tsx!",
         "rsbuild/hmrSocketUrl.ts!",
         "test/fixtures/**/*.mjs",
+        "test/fixtures/plugin-host/{alpha,beta,child,context}.tsx",
         "test/*.renders.tsx",
-        "test/federation.vite.config.ts",
+        "test/*.rstack.config.ts",
+        "rstack.config.ts",
       ],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
@@ -128,9 +157,11 @@
     "apps/marketing": {
       // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
       // The build task in vite.config.ts depends on @t3tools/docs#build and copies its output.
+      "entry": ["rstack.config.ts"],
       "ignoreDependencies": ["@astrojs/check", "@t3tools/docs"],
     },
     "apps/mobile-nitro": {
+      "entry": ["src/index.tsx!", "rstack.config.ts"],
       // A ui primitive the trial's thread and PR screens adopt next; nothing renders it yet.
       // Nitro UI loads the bundler plugin by its path in app.json.
       "ignore": ["src/ui/EnvironmentConnectionNotice.tsx", "bundler/stripImportMetaEnv.ts"],
@@ -138,10 +169,16 @@
     "apps/mobile": {
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [
+        "rstack.config.ts",
         "index.ts!",
+        "index.js!",
+        "babel-native-federation.cjs",
+        "federation.config.cjs",
         "fingerprint.config.js",
         "plugins/*.cjs",
         "scripts/generate-device-stream.mts",
+        "scripts/federation-cli.cjs",
+        "scripts/check-federation-bundles.mjs",
         "src/features/devices/device-stream.browser.ts!",
         "src/features/browser/preview-stream.browser.ts!",
       ],
@@ -151,6 +188,21 @@
         "@t3tools/mobile-review-diff-native",
         "@t3tools/mobile-terminal-native",
       ],
+    },
+    "scripts/fixtures/native-federation": {
+      // Metro emits the native expose independently; the selection script runs by path.
+      "entry": [
+        "index.js!",
+        "native.js!",
+        "services.js!",
+        "label.js",
+        "metro.config.js",
+        "babel.config.js",
+        "selection.mjs",
+        "serve.mjs",
+      ],
+      // The generated remote entry imports the runtime; Babel and Expo resolve these producer peers by path.
+      "ignoreDependencies": ["@module-federation/metro", "@module-federation/runtime", "expo"],
     },
     "apps/mobile/modules/t3-highlights": {
       // Nitrogen discovers HybridObject specifications by filename.
@@ -175,33 +227,95 @@
     },
     "infra/relay": {
       // Alchemy loads src/worker.ts as the Worker entry and reads its default export.
-      "entry": ["alchemy.run.ts!", "src/persistence/schema.ts!", "src/worker.ts!"],
-      "vitest": { "entry": ["{src,stories}/**/*.{test,story}.ts"] },
+      "entry": [
+        "alchemy.run.ts!",
+        "src/persistence/schema.ts!",
+        "src/worker.ts!",
+        "stories/*.story.ts",
+      ],
     },
     "packages/*": {
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
     },
-    "packages/pstack": {
+    "packages/client-runtime": {
       "includeEntryExports": true,
-      "ignore": ["content/**"],
+      "entry": ["rstack.config.ts", "stories/*.story.ts"],
     },
     "packages/provider-cursor": {
       "includeEntryExports": true,
       // Rslib's MF plugin loads exposes by path; Knip only discovers source.entry.
-      "entry": ["src/federation/{client,server}.ts!"],
+      "entry": ["rstack.config.ts", "src/federation/{client,server}.ts!"],
       "ignoreIssues": { "src/federation/{client,server}.ts": ["exports"] },
+    },
+    "examples/plugin-browser-action": {
+      "includeEntryExports": true,
+      "entry": ["src/client.tsx!"],
+      "ignoreIssues": { "src/client.tsx": ["exports"] },
+    },
+    "examples/plugin-thread-context": {
+      "includeEntryExports": true,
+      "entry": [
+        "src/{client,client-state-v1,previewServer,server,server-v2,server-state-v1,transactionClient,transactionServer,indexClient,indexServer,client-pages,scoringClient,scoringServer}.{ts,tsx}!",
+        "src/conversationServer.ts!",
+        "src/draftClient.tsx!",
+        "src/policyRecoveryServer.ts!",
+        "src/requestNavigation{Client,Server}.{ts,tsx}!",
+        "src/threadPolicyServer.ts!",
+        "src/projectReadsServer.ts!",
+        "src/projectSearchClient.tsx!",
+        "src/projectSearchServer.ts!",
+        "src/threadRoutingServer*.ts!",
+        "src/threadContinuationServer.ts!",
+        "src/threadPolicyControls.tsx!",
+        "src/{contextNotes,contextPolicy,projectMemory}Server.ts!",
+        "resources/index.mjs!",
+        "resources/project-worker.mjs!",
+        "resources/project-search-worker.mjs!",
+        "resources/worktree-marker.mjs!",
+      ],
+      "ignoreIssues": {
+        "src/{client,client-state-v1,previewServer,server,server-v2,server-state-v1,transactionClient,transactionServer,indexClient,indexServer,client-pages,scoringClient,scoringServer}.{ts,tsx}": [
+          "exports",
+        ],
+        "src/conversationServer.ts": ["exports"],
+        "src/draftClient.tsx": ["exports"],
+        "src/policyRecoveryServer.ts": ["exports"],
+        "src/requestNavigation{Client,Server}.{ts,tsx}": ["exports"],
+        "src/threadPolicyServer.ts": ["exports"],
+        "src/projectReadsServer.ts": ["exports"],
+        "src/projectSearchClient.tsx": ["exports"],
+        "src/projectSearchServer.ts": ["exports"],
+        "src/threadRoutingServer*.ts": ["exports"],
+        "src/threadContinuationServer.ts": ["exports"],
+        "src/threadPolicyControls.tsx": ["exports"],
+        "src/{contextNotes,contextPolicy,projectMemory}Server.ts": ["exports"],
+      },
     },
     "examples/provider-fixture": {
       "includeEntryExports": true,
       // These module envelopes are consumed from independently built federation artifacts.
-      "entry": ["src/{client,server,server-v2}.ts!"],
-      "ignoreIssues": { "src/{client,server,server-v2}.ts": ["exports"] },
+      "entry": ["src/{client,client-v2,server,server-v2}.ts!"],
+      "ignoreIssues": { "src/{client,client-v2,server,server-v2}.ts": ["exports"] },
+    },
+    "examples/secret-provider-fixture": {
+      "includeEntryExports": true,
+      "entry": ["src/server.ts!"],
+      "ignoreIssues": { "src/server.ts": ["exports"] },
+    },
+    "packages/secret-provider-onepassword": {
+      "includeEntryExports": true,
+      "entry": ["src/server.ts!"],
+      "ignoreIssues": { "src/server.ts": ["exports"] },
     },
     "packages/shared": {
       "includeEntryExports": true,
       // The HTML render generator bundles these entries by path.
-      "entry": ["src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage}.js!"],
+      "entry": [
+        "src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage}.js!",
+        // rstack.shared.ts names these setup files by path.
+        "src/testing/{i18n,processProbe,providerEnv}.ts",
+      ],
     },
     "packages/effect-acp": {
       "includeEntryExports": true,

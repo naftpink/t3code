@@ -113,6 +113,7 @@ export function pullRequestServiceTestLayer(
   overrides: Partial<PullRequestService.PullRequestService["Service"]> = {},
 ): Layer.Layer<PullRequestService.PullRequestService> {
   return Layer.succeed(PullRequestService.PullRequestService, {
+    readRevisionFile: unused("PullRequestService.readRevisionFile"),
     list: unused("PullRequestService.list"),
     listStats: unused("PullRequestService.listStats"),
     filterOptions: unused("PullRequestService.filterOptions"),
@@ -140,6 +141,7 @@ export function pullRequestServiceTestLayer(
     activity: unused("PullRequestService.activity"),
     changes: () => Effect.succeed(Stream.empty),
     servesProject: () => Effect.succeed(false),
+    repositoryFolders: () => Effect.succeed({ repositories: [], wasListed: () => true }),
     addressedProject: () => Effect.undefined,
     threadComments: unused("PullRequestService.threadComments"),
     diff: unused("PullRequestService.diff"),

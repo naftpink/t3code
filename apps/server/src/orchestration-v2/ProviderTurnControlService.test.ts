@@ -11,14 +11,16 @@ import {
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { claudeProvider, disabledLayer, makeFixture } from "../pstack/PstackPack.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { assert, it } from "@effect/vitest";
+import { assert, it } from "effect-rstest";
 import {
+  CommandId,
   MessageId,
   type ModelSelection,
   NodeId,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -30,6 +32,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -46,8 +49,12 @@ import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProjectKnowledge from "../project/knowledge/ProjectKnowledge.ts";
+import type { PolicyOwnedInterruptTarget } from "./EffectOutbox.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
+import * as ThreadPolicyRegistry from "../plugins/ThreadPolicyRegistry.ts";
+import * as ContextCoordinator from "../plugins/ContextCoordinator.ts";
+import * as ContextDeliveryStore from "../plugins/ContextDeliveryStore.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -143,12 +150,27 @@ function makeProjection(input: {
   };
 }
 
+function steerSnapshot(providerTurnId: ProviderTurnId, stopped = false) {
+  return Effect.succeed({
+    type: "user_message",
+    status: stopped ? "cancelled" : "pending",
+    inputIntent: "steer",
+    providerTurnId,
+  } as OrchestrationV2TurnItem);
+}
+
 function layerProjectionStore(
+  providerTurnId: ProviderTurnId,
   getProviderControlContext: ProjectionStore.ProjectionStoreV2["Service"]["getProviderControlContext"],
   thread?: OrchestrationV2ThreadProjection["thread"],
+  resolveBinding?: ProjectionStore.ProjectionStoreV2["Service"]["getThreadPolicyBinding"],
+  runs?: ReadonlyArray<OrchestrationV2Run>,
 ) {
   return Layer.mock(ProjectionStore.ProjectionStoreV2)({
     getProviderControlContext,
+    getTurnItem: () => steerSnapshot(providerTurnId),
+    ...(resolveBinding && { getThreadPolicyBinding: resolveBinding }),
+    ...(runs && { getThreadRecords: () => Effect.succeed({ runs } as never) }),
     getThread: () =>
       thread === undefined ? Effect.die("unused getThread") : Effect.succeed(thread),
     getThreadProjection: () => Effect.die("control effects must not load transcript"),
@@ -158,10 +180,13 @@ function layerProjectionStore(
 function layerSessions(
   liveSessionId: ProviderSessionId,
   runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
+  exact?: { readonly generation: string },
 ) {
   return Layer.succeed(
     ProviderSessionManager.ProviderSessionManagerV2,
     ProviderSessionManager.ProviderSessionManagerV2.of({
+      getExactInterruptRuntime: () =>
+        exact === undefined ? Effect.succeedNone : Effect.succeedSome({ runtime, ...exact }),
       holdForTurnStart: (_input, effect) => effect,
       shutdown: Effect.void,
       checkCompatible: () => Effect.void,
@@ -176,6 +201,7 @@ function layerSessions(
       otherWorkingThreads: () => Effect.succeed([]),
       releaseUnlessBusy: () => Effect.succeed(true),
       forgetLoadedProviderThread: () => Effect.void,
+      mcpCredentialFor: () => Effect.undefined,
       subscribePromptSuggestion: () => Stream.empty,
     }),
   );
@@ -264,7 +290,7 @@ it.effect(
         rollbackThread: () => Effect.die("unused rollbackThread"),
         forkThread: () => Effect.die("unused forkThread"),
       };
-      const layerProjection = layerProjectionStore((_threadId, target) =>
+      const layerProjection = layerProjectionStore(providerTurnId, (_threadId, target) =>
         Ref.get(projection).pipe(
           Effect.map((current) => ({
             providerThread: current.providerThreads.find(
@@ -383,7 +409,7 @@ it.effect.each([
       `${fixture.stateDir}/pstack/models.md`,
       "architect runners: claudeAgent/claude-opus-5-5 effort=xhigh fastMode=false",
     );
-    if (mode === "pack-failure") yield* fs.remove(fixture.sourceRoot, { recursive: true });
+    if (mode === "pack-failure") fixture.plugin.failing = true;
     const now = yield* DateTime.now;
     const threadId = ThreadId.make("pstack-steer");
     const providerSessionId = ProviderSessionId.make("pstack-steer-session");
@@ -476,8 +502,9 @@ it.effect.each([
         Layer.mergeAll(
           fixture.layer,
           fixture.settingsLayer,
-          Layer.mock(EventSink.EventSinkV2)({}),
+          Layer.mock(EventSink.EventSinkV2)({ updateSteer: () => Effect.succeed(true) }),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getTurnItem: () => steerSnapshot(providerTurnId),
             getThread: () =>
               Effect.sync(() => {
                 threadReads += 1;
@@ -516,7 +543,10 @@ it.effect.each([
                 providerThread,
                 providerTurn: projection.providerTurns[0],
                 attempt: undefined,
-                run: { id: runId } as OrchestrationV2ThreadProjection["runs"][number],
+                run: {
+                  id: runId,
+                  activeAttemptId: attemptId,
+                } as OrchestrationV2ThreadProjection["runs"][number],
                 message: {
                   id: messageId,
                   text:
@@ -585,7 +615,9 @@ it.effect.each([
       });
     }).pipe(Effect.provide(Layer.merge(layers, fixture.settingsLayer)));
     const locates = mode === "plain-name";
-    assert.equal(threadReads, shouldExpand || locates || mode === "local-peer" ? 1 : 0);
+    // The pack service knows which prefixes belong to plugins and whether pstack is on.
+    const asksPack = shouldExpand || locates || !enabled || mode === "no-mention";
+    assert.equal(threadReads, asksPack || mode === "local-peer" ? 1 : 0);
     assert.lengthOf(received, 1);
     assert.include(received[0]!, "native:review");
     if (mode === "local-peer" || mode === "linked-peer") {
@@ -603,14 +635,13 @@ it.effect.each([
       assert.include(received[0]!, "$pstack:architect");
       assert.notInclude(received[0]!, "<t3_pstack>");
     } else if (shouldExpand) {
-      if (mode === "project-disabled")
-        assert.include(received[0]!, "Fallback: architect runners seat 1");
-      else assert.notInclude(received[0]!, "Fallback:");
+      if (mode === "project-disabled") assert.include(received[0]!, "is unavailable:");
+      else assert.notInclude(received[0]!, "is unavailable:");
       assert.include(received[0]!, "<t3_pstack>");
       assert.notInclude(received[0]!, "$pstack:architect");
     } else if (locates) {
-      assert.include(received[0]!, "pstack is built into T3 Code.");
-      assert.notInclude(received[0]!, "Resolved roles");
+      assert.include(received[0]!, "T3 Code's pstack plugin supplies pstack.");
+      assert.notInclude(received[0]!, "target.role");
     } else {
       assert.notInclude(received[0]!, "<t3_pstack>");
       if (mode !== "no-mention") assert.include(received[0]!, "pstack:architect");
@@ -620,6 +651,8 @@ it.effect.each([
 
 it.effect.each([
   "sent",
+  "claim-refused",
+  "stopped-after-claim",
   "stale",
   "budget",
   "budget-null-turn-window",
@@ -632,11 +665,14 @@ it.effect.each([
   "recovered-history",
   "current-history-budget",
   "delivered-knowledge-budget",
+  "policy-unavailable",
 ] as const)(
   "delivers selected knowledge through active steering with %s receipt semantics",
   (mode) =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
+      let refuseClaim = mode === "claim-refused";
+      let stopped = false;
       const threadId = ThreadId.make("knowledge-steer-thread");
       const projectId = ProjectId.make("knowledge-steer-project");
       const providerSessionId = ProviderSessionId.make("knowledge-steer-session");
@@ -726,13 +762,27 @@ it.effect.each([
       const historyStarted = yield* Deferred.make<void>();
       const releaseHistory = yield* Deferred.make<void>();
       const uncertain = mode.startsWith("uncertain");
+      const policy = {
+        kind: { pluginId: "example/steer", localId: "review", contractVersion: "1" },
+        revision: 1,
+        configVersion: 1,
+      };
       const layers = ProviderTurnControlService.layer.pipe(
-        Layer.provide(
+        Layer.provideMerge(
           Layer.mergeAll(
             disabledLayer,
             McpAppModelContext.layerEmpty,
             ServerSettings.layerTest(),
-            Layer.mock(EventSink.EventSinkV2)({}),
+            Layer.mock(EventSink.EventSinkV2)({
+              updateSteer: () =>
+                Effect.sync(() => {
+                  if (mode === "stopped-after-claim") stopped = true;
+                  const refused = refuseClaim;
+                  refuseClaim = false;
+                  return !refused;
+                }),
+            }),
+            ThreadPolicyRegistry.layer,
             Layer.mock(ProjectKnowledge.ProjectKnowledge)({
               nativeDeliveryEstimate: (target) =>
                 Effect.sync(() => {
@@ -798,7 +848,14 @@ it.effect.each([
                 }),
             }),
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
-              getThread: () => Effect.succeed({ ...projection.thread, projectId }),
+              getTurnItem: () => steerSnapshot(providerTurnId, stopped),
+              getThread: () =>
+                Effect.succeed({
+                  ...projection.thread,
+                  projectId,
+                  ...(mode === "policy-unavailable" && { policy }),
+                }),
+              getThreadPolicyBinding: () => Effect.succeed({ ...policy, config: {} }),
               getThreadRecords: () =>
                 Effect.succeed({
                   ...projection,
@@ -943,6 +1000,7 @@ it.effect.each([
       );
       yield* Effect.gen(function* () {
         const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+        yield* (yield* ThreadPolicyRegistry.ThreadPolicyRegistry).finish;
         const input = { threadId, providerSessionId, providerThreadId, providerTurnId, messageId };
         const first = yield* mode === "stale-during-history"
           ? Effect.gen(function* () {
@@ -953,8 +1011,22 @@ it.effect.each([
               return yield* Fiber.join(sending);
             })
           : control.steer(input).pipe(Effect.result);
+        if (mode === "stopped-after-claim") {
+          assert.isTrue(stopped);
+          assert.isEmpty(received);
+          assert.equal(receipts[0]?.status, "failed");
+          return;
+        }
+        if (mode === "claim-refused") {
+          assert.isEmpty(received);
+          assert.equal(receipts[0]?.status, "failed");
+          yield* control.steer(input);
+          assert.lengthOf(received, 1);
+          assert.include(received[0]!, "Use the project-selected test runner.");
+          return;
+        }
         if (mode.includes("replaced")) {
-          assert.equal(first._tag, uncertain ? "Failure" : "Success");
+          assert.equal(first._tag, "Success");
           completed = true;
           replaced = true;
           if (mode === "uncertain-replaced-legacy") {
@@ -962,12 +1034,8 @@ it.effect.each([
             receipts[0] = { ...legacyReceipt, nativeThreadId: null };
           }
           const retried = yield* control.steer(input).pipe(Effect.result);
-          if (uncertain) {
-            assert.equal(retried._tag, "Failure");
-            if (retried._tag === "Failure") assert.notEqual(retried.failure.turnCompleted, true);
-          } else {
-            assert.equal(retried._tag, "Success");
-          }
+          // An uncertain steer settles with a notice, so nothing sends it again.
+          assert.equal(retried._tag, "Success");
           assert.lengthOf(received, 1);
           return;
         }
@@ -992,8 +1060,8 @@ it.effect.each([
             received.every((text) => !text.includes("Selected project knowledge is unavailable")),
           );
         } else if (mode === "uncertain") {
-          assert.equal(first._tag, "Failure");
-          assert.equal((yield* control.steer(input).pipe(Effect.result))._tag, "Failure");
+          assert.equal(first._tag, "Success");
+          assert.equal((yield* control.steer(input).pipe(Effect.result))._tag, "Success");
           assert.lengthOf(received, 1);
           assert.equal(receipts[0]?.status, "uncertain");
         } else {
@@ -1031,6 +1099,7 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
       Layer.provide(
         Layer.mergeAll(
           layerProjectionStore(
+            providerTurnId,
             () =>
               Effect.succeed({
                 providerThread,
@@ -1062,7 +1131,7 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
             },
           ),
           layerSessions(sessionId, runtime),
-          Layer.mock(EventSink.EventSinkV2)({}),
+          Layer.mock(EventSink.EventSinkV2)({ updateSteer: () => Effect.succeed(true) }),
           Layer.mock(ProjectKnowledge.ProjectKnowledge)({}),
           ServerSettings.layerTest(),
           disabledLayer,
@@ -1108,4 +1177,728 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
       },
     ]);
   }),
+);
+
+it.effect.each([
+  { sent: "a user's message", wake: {}, reported: true },
+  { sent: "an obsolete attempt", wake: {}, reported: false, moved: true },
+  {
+    sent: "a notification",
+    wake: {
+      notification: { source: { kind: "monitor" }, outcome: "updated", summary: "Build finished" },
+    },
+    reported: false,
+  },
+  {
+    sent: "a child result",
+    wake: {
+      delegatedCompletion: { parentRunId: "run:parent", generation: 1, taskIds: ["task:child"] },
+    },
+    reported: false,
+  },
+])("a steer with unknown delivery is retried only for a wake: $sent", ({ wake, reported, moved }) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:steer-unknown");
+    const sessionId = ProviderSessionId.make("provider-session:steer-unknown");
+    const providerTurnId = ProviderTurnId.make("provider-turn:steer-unknown");
+    const attemptId = RunAttemptId.make("run-attempt:steer-unknown");
+    const messageId = MessageId.make("message:steer-unknown");
+    const providerThread = {
+      id: ProviderThreadId.make("provider-thread:steer-unknown"),
+      driver,
+      providerInstanceId,
+      providerSessionId: sessionId,
+    } as OrchestrationV2ProviderThread;
+    const projection = makeProjection({ now, threadId, providerThread, providerTurnId, attemptId });
+    const notices: Array<string | null> = [];
+    let writes = 0;
+    let sends = 0;
+    const runtime = {
+      instanceId: providerInstanceId,
+      driver,
+      providerSessionId: sessionId,
+      steerTurn: () => {
+        sends++;
+        return Effect.fail(
+          new ProviderAdapter.ProviderAdapterSteerRunError({
+            driver,
+            providerThreadId: providerThread.id,
+            providerTurnId,
+            deliveryUnknown: true,
+          }),
+        );
+      },
+    } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
+    const layerControl = ProviderTurnControlService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerProjectionStore(
+            providerTurnId,
+            () =>
+              Effect.succeed({
+                providerThread,
+                providerTurn: projection.providerTurns[0],
+                attempt: projection.attempts[0],
+                message: {
+                  id: messageId,
+                  text: "Also check the tests.",
+                  attachments: [],
+                  createdBy: "user",
+                  creationSource: "web",
+                  ...wake,
+                } as unknown as NonNullable<
+                  ProjectionStore.ProjectionProviderControlContext["message"]
+                >,
+                run: {
+                  id: RunId.make("run:steer-unknown"),
+                  status: "running",
+                  activeAttemptId: moved ? RunAttemptId.make("replacement") : attemptId,
+                  rootNodeId: null,
+                  providerInstanceId,
+                } as OrchestrationV2Run,
+              }),
+            projection.thread,
+            undefined,
+            // A child result is steered only while its parent run still has this delivery open.
+            [
+              {
+                id: RunId.make("run:parent"),
+                delegatedCompletion: {
+                  disposition: "open",
+                  delivery: { messageId, generation: 1, taskIds: ["task:child"] },
+                },
+              } as unknown as OrchestrationV2Run,
+            ],
+          ),
+          layerSessions(sessionId, runtime),
+          Layer.mock(EventSink.EventSinkV2)({
+            updateSteer: ({ signal }) =>
+              Effect.suspend(() => {
+                if (signal === "unknown") {
+                  if (++writes === 1)
+                    return Effect.fail(
+                      new EventSink.EventSinkWriteError({ eventCount: 2, cause: "busy" }),
+                    );
+                  notices.push("Steer delivery not confirmed");
+                }
+                return Effect.succeed(signal === "offer");
+              }),
+          }),
+          Layer.mock(ProjectKnowledge.ProjectKnowledge)({}),
+          ServerSettings.layerTest(),
+          disabledLayer,
+          Layer.mock(McpAppModelContext.McpAppModelContext)({
+            forThread: () => Effect.succeed([]),
+          }),
+        ),
+      ),
+    );
+    const steered = yield* ProviderTurnControlService.ProviderTurnControlServiceV2.use((control) =>
+      control.steer({
+        threadId,
+        providerSessionId: sessionId,
+        providerThreadId: providerThread.id,
+        providerTurnId,
+        messageId,
+      }),
+    ).pipe(Effect.result, Effect.provide(layerControl));
+    // The outbox retries a steer that fails, so a reported one must succeed.
+    assert.equal(steered._tag, reported ? "Success" : "Failure");
+    assert.deepEqual(notices, reported ? ["Steer delivery not confirmed"] : []);
+    assert.equal(writes, reported ? 2 : 0);
+    assert.equal(sends, moved ? 0 : 1);
+    if (moved && steered._tag === "Failure") assert.isTrue(steered.failure.steerDeclined);
+  }),
+);
+
+// A steer carries plugin context only through the coordinator's final source check.
+const pluginSteerCases = [
+  "deliver",
+  "policy-retired",
+  "policy-rebound",
+  "policy-already-unavailable",
+  "policy-retired-during-preparation",
+  "stale",
+  "already-delivered",
+  "uncertain",
+  "target-moved",
+  "sender",
+  "text",
+  "payload",
+  "full-turn",
+  "budget-exhausted",
+] as const;
+it.effect.each(pluginSteerCases)(
+  "checks the active provider turn and plugin budget before steering (%s)",
+  (mode) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:steer-plugin-context");
+      const sessionId = ProviderSessionId.make("provider-session:steer-plugin-context");
+      const providerTurnId = ProviderTurnId.make("provider-turn:steer-plugin-context");
+      const attemptId = RunAttemptId.make("run-attempt:steer-plugin-context");
+      const runId = RunId.make("run:steer-plugin-context");
+      const messageId = MessageId.make("message:steer-plugin-context");
+      const providerThread = {
+        id: ProviderThreadId.make("provider-thread:steer-plugin-context"),
+        driver,
+        providerInstanceId,
+        providerSessionId: sessionId,
+        nativeThreadRef: null,
+      } as unknown as OrchestrationV2ProviderThread;
+      const projection = makeProjection({
+        now,
+        threadId,
+        providerThread,
+        providerTurnId,
+        attemptId,
+      });
+      const steered: Array<ProviderAdapter.ProviderAdapterSteerInput> = [];
+      const runtime = {
+        instanceId: providerInstanceId,
+        driver,
+        providerSessionId: sessionId,
+        steerTurn: (input: ProviderAdapter.ProviderAdapterSteerInput) =>
+          Effect.sync(() => void steered.push(input)),
+      } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
+      let runAttemptId: RunAttemptId = attemptId;
+      const fullTurn = {
+        ...projection.providerTurns[0]!,
+        tokenUsage: { usedTokens: 31_500, maxTokens: 32_000, updatedAt: DateTime.formatIso(now) },
+      };
+      let providerTurn = mode === "full-turn" ? fullTurn : projection.providerTurns[0];
+      const binding = {
+        kind: { pluginId: "example/steer", localId: "review", contractVersion: "1" },
+        revision: 1,
+        configVersion: 1,
+        config: {},
+      };
+      let active =
+        mode !== "policy-already-unavailable" &&
+        mode !== "already-delivered" &&
+        mode !== "uncertain";
+      const thread = { ...projection.thread, policy: { ...binding } };
+      let outcome: "unsent" | "uncertain" | undefined;
+      let preparing = false;
+      const budgets: number[] = [];
+      const deliveries: Array<ContextCoordinator.ContextDeliveryInput> = [];
+      const coordinator: ContextCoordinator.ContextCoordinator["Service"] = {
+        hasHandoffSummaries: Effect.succeed(false),
+        summarizeHandoff: () => Effect.succeed([]),
+        hasSessionTransitions: Effect.succeed(false),
+        prepareSessionTransition: () => Effect.succeedNone,
+        hasContributors: () => Effect.succeed(true),
+        checkReplay: () =>
+          mode === "already-delivered" || mode === "uncertain"
+            ? Effect.fail(new ContextDeliveryStore.ContextDeliveryError({ reason: mode }))
+            : Effect.void,
+        deliver: <A, E, R>(
+          input: ContextCoordinator.ContextDeliveryInput,
+          send: (context: string) => Effect.Effect<A, E, R>,
+          classifyFailure: (error: E) => "unsent" | "uncertain",
+        ) =>
+          Effect.gen(function* () {
+            deliveries.push(input);
+            preparing = true;
+            if (mode === "policy-retired-during-preparation") active = false;
+            if (mode === "stale" || mode === "policy-retired-during-preparation")
+              return yield* new ContextCoordinator.ContextPreparationError({ reason: "stale" });
+            if (mode === "target-moved") runAttemptId = RunAttemptId.make("run-attempt:other");
+            if (!(yield* input.isCurrent))
+              return yield* new ContextCoordinator.ContextPreparationError({ reason: "stale" });
+            const budget =
+              typeof input.budgetBytes === "number"
+                ? Effect.succeed(input.budgetBytes)
+                : input.budgetBytes;
+            if (mode === "budget-exhausted") {
+              budgets.push(yield* budget);
+              providerTurn = fullTurn;
+            }
+            const available = yield* budget;
+            budgets.push(available);
+            if (available === 0)
+              return yield* new ContextCoordinator.ContextPreparationError({ reason: "budget" });
+            if (mode === "policy-retired") active = false;
+            if (mode === "policy-rebound") thread.policy.revision++;
+            return yield* send("PLUGIN_STEER_CONTEXT").pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  outcome = classifyFailure(error);
+                }),
+              ),
+            );
+          }),
+        dropped: () => Effect.void,
+      };
+      const layerControl = ProviderTurnControlService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerProjectionStore(
+              providerTurnId,
+              () =>
+                Effect.succeed({
+                  providerThread,
+                  providerTurn,
+                  attempt: projection.attempts[0],
+                  message: {
+                    id: messageId,
+                    text:
+                      preparing && mode === "text"
+                        ? "Changed"
+                        : "Also check the linked pull request.",
+                    ...(preparing && mode === "sender"
+                      ? { senderThreadId: ThreadId.make("different-sender") }
+                      : {}),
+                    context: {
+                      version: 1,
+                      records: [
+                        {
+                          version: 1,
+                          contextId: ComposerContextId.make("future-record"),
+                          kind: "future",
+                          label: "Future",
+                          payload: { nested: [preparing && mode === "payload" ? 2 : 1] },
+                        },
+                      ],
+                    },
+                    attachments: [],
+                    createdBy: "user",
+                    creationSource: "web",
+                  } as unknown as NonNullable<
+                    ProjectionStore.ProjectionProviderControlContext["message"]
+                  >,
+                  run: {
+                    id: runId,
+                    status: "running",
+                    activeAttemptId: runAttemptId,
+                  } as OrchestrationV2Run,
+                }),
+              thread,
+              () => Effect.succeed(binding),
+            ),
+            Layer.mock(ThreadPolicyRegistry.ThreadPolicyRegistry)({
+              resolve: (selected) =>
+                active
+                  ? Effect.succeed({
+                      binding: selected,
+                      releaseId: "v1",
+                      generation: "one",
+                      supportsRelatedWork: false,
+                      supportsRelatedWorkInterrupts: false,
+                      supportsInitialRelatedWork: false,
+                      isCurrent: () => active,
+                    })
+                  : Effect.fail(
+                      new ThreadPolicyRegistry.ThreadPolicyResolutionError({
+                        reason: "unavailable",
+                      }),
+                    ),
+            }),
+            layerSessions(sessionId, runtime),
+            Layer.mock(EventSink.EventSinkV2)({ updateSteer: () => Effect.succeed(true) }),
+            Layer.mock(ProjectKnowledge.ProjectKnowledge)({}),
+            ServerSettings.layerTest(),
+            disabledLayer,
+            Layer.mock(McpAppModelContext.McpAppModelContext)({
+              forThread: () => Effect.succeed([]),
+            }),
+            Layer.succeed(ContextCoordinator.ContextCoordinator, coordinator),
+          ),
+        ),
+      );
+
+      const exit = yield* Effect.gen(function* () {
+        const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+        yield* control.steer({
+          threadId,
+          providerSessionId: sessionId,
+          providerThreadId: providerThread.id,
+          providerTurnId,
+          messageId,
+        });
+      }).pipe(Effect.provide(layerControl), Effect.exit);
+
+      if (mode === "deliver") {
+        assert.isTrue(Exit.isSuccess(exit));
+        assert.equal(steered.length, 1);
+        assert.include(steered[0]!.message.text, "PLUGIN_STEER_CONTEXT");
+        assert.isTrue(steered[0]!.message.text.endsWith("Also check the linked pull request."));
+        assert.deepInclude(deliveries[0]!.turn, {
+          threadId,
+          projectId: projection.thread.projectId,
+          runId,
+          attemptId,
+          messageId,
+          phase: "steer",
+        });
+        return;
+      }
+      if (mode === "policy-retired" || mode === "policy-rebound") assert.equal(outcome, "unsent");
+      if (mode === "policy-already-unavailable") assert.isEmpty(deliveries);
+      if (
+        (mode === "policy-retired-during-preparation" || mode === "stale") &&
+        Exit.isFailure(exit)
+      ) {
+        assert.deepInclude(Cause.squash(exit.cause), {
+          cause:
+            mode === "stale"
+              ? new ContextCoordinator.ContextPreparationError({ reason: "stale" })
+              : new ThreadPolicyRegistry.ThreadPolicyResolutionError({ reason: "stale" }),
+        });
+      }
+      if (mode === "budget-exhausted") {
+        assert.isAbove(budgets[0]!, 0);
+        assert.equal(budgets[1], 0);
+      }
+      if (mode === "full-turn") assert.deepEqual(budgets, [0]);
+      assert.equal(steered.length, 0);
+      assert.equal(Exit.isSuccess(exit), mode === "already-delivered");
+      if (mode === "already-delivered" || mode === "uncertain") assert.equal(deliveries.length, 0);
+      if (mode === "uncertain" && Exit.isFailure(exit)) {
+        assert.deepInclude(Cause.squash(exit.cause), {
+          cause: new ContextDeliveryStore.ContextDeliveryError({ reason: "uncertain" }),
+        });
+      }
+    }),
+);
+
+function makeExactInterruptFixture(now: DateTime.Utc) {
+  const threadId = ThreadId.make("thread:exact-interrupt-control");
+  const providerSessionId = ProviderSessionId.make("session:exact-interrupt-control");
+  const providerThread: OrchestrationV2ProviderThread = {
+    id: ProviderThreadId.make("provider-thread:exact-interrupt-control"),
+    driver,
+    providerInstanceId,
+    providerSessionId,
+    appThreadId: threadId,
+    ownerNodeId: null,
+    nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
+    nativeConversationHeadRef: null,
+    status: "active",
+    firstRunOrdinal: 1,
+    lastRunOrdinal: 1,
+    handoffIds: [],
+    forkedFrom: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const target: PolicyOwnedInterruptTarget = {
+    requestId: TurnItemId.make("request:exact-interrupt-control"),
+    sourceCommandId: CommandId.make("command:exact-interrupt-control"),
+    runId: RunId.make("run:exact-interrupt-control"),
+    messageId: MessageId.make("message:exact-interrupt-control"),
+    attemptId: RunAttemptId.make("attempt:exact-interrupt-control"),
+    providerThreadId: providerThread.id,
+    providerTurnId: ProviderTurnId.make("turn:exact-interrupt-control"),
+    providerSessionId,
+    nativeThreadId: "native-thread",
+    nativeTurnId: "native-turn",
+    runtimeGeneration: "generation-1",
+    policyWork: {
+      parentThreadId: ThreadId.make("parent:exact-interrupt-control"),
+      parentRunId: RunId.make("parent-run:exact-interrupt-control"),
+      taskId: NodeId.make("task:exact-interrupt-control"),
+      key: "followup",
+      queuedOrdinal: 1,
+      commandId: CommandId.make("enqueue:exact-interrupt-control"),
+      owner: {
+        pluginId: "example/policy",
+        domainId: "work",
+        kindLocalId: "review",
+        kindContractVersion: "1",
+        bindingRevision: 1,
+        key: "child",
+      },
+    },
+  };
+  const nodeId = NodeId.make("node:exact-interrupt-control");
+  const context: ProjectionStore.PolicyOwnedInterruptContext = {
+    run: {
+      id: target.runId,
+      threadId,
+      ordinal: 1,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: target.providerThreadId,
+      userMessageId: target.messageId,
+      rootNodeId: nodeId,
+      activeAttemptId: target.attemptId,
+      status: "running",
+      requestedAt: now,
+      startedAt: now,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: null,
+      policyWork: target.policyWork,
+      delegatedTaskId: target.policyWork.taskId,
+    },
+    attempt: {
+      id: target.attemptId,
+      runId: target.runId,
+      attemptOrdinal: 1,
+      rootNodeId: nodeId,
+      providerInstanceId,
+      providerThreadId: target.providerThreadId,
+      providerTurnId: target.providerTurnId,
+      nativeThreadId: target.nativeThreadId,
+      reason: "initial",
+      status: "running",
+      startedAt: now,
+      completedAt: null,
+    },
+    providerThread,
+    providerTurn: {
+      id: target.providerTurnId,
+      providerThreadId: target.providerThreadId,
+      nodeId,
+      runAttemptId: target.attemptId,
+      nativeTurnRef: { driver, nativeId: target.nativeTurnId, strength: "strong" },
+      ordinal: 1,
+      status: "running",
+      startedAt: now,
+      completedAt: null,
+    },
+  };
+  return { threadId, providerSessionId, providerThread, target, context };
+}
+
+function makeRuntimeWithoutExactInterrupt(now: DateTime.Utc, providerSessionId: ProviderSessionId) {
+  return {
+    instanceId: providerInstanceId,
+    driver,
+    providerSessionId,
+    providerSession: {
+      id: providerSessionId,
+      driver,
+      providerInstanceId,
+      status: "running",
+      cwd: "/workspace",
+      model: modelSelection.model,
+      capabilities: CodexProviderCapabilities,
+      extensionStatuses: [],
+      createdAt: now,
+      updatedAt: now,
+      lastError: null,
+    },
+    events: Stream.empty,
+    ensureThread: () => Effect.die("unused"),
+    resumeThread: () => Effect.die("unused"),
+    forkThread: () => Effect.die("unused"),
+    startTurn: () => Effect.die("unused"),
+    steerTurn: () => Effect.die("unused"),
+    interruptTurn: () => Effect.die("Exact delivery must not use generic Stop."),
+    respondToRuntimeRequest: () => Effect.die("unused"),
+    readThreadSnapshot: () => Effect.die("unused"),
+    rollbackThread: () => Effect.die("unused"),
+  } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
+}
+
+it.effect.each([
+  "current",
+  "missing-marker",
+  "new-runtime",
+  "changed-before-native",
+  "revoked-during-eligibility",
+  "replaced-during-eligibility",
+  "timeout",
+] as const)("delivers an accepted exact interrupt only to its captured runtime: %s", (change) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const { threadId, providerSessionId, target, context } = makeExactInterruptFixture(now);
+    let current = change !== "missing-marker";
+    const exact = { generation: change === "new-runtime" ? "generation-2" : "generation-1" };
+    let adapterEntries = 0;
+    const nativeCalls: Array<{
+      runId: RunId;
+      attemptId: RunAttemptId;
+      providerTurnId: ProviderTurnId;
+      nativeThreadId: string;
+      nativeTurnId: string;
+    }> = [];
+    const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
+      ...makeRuntimeWithoutExactInterrupt(now, providerSessionId),
+      exactInterrupt: {
+        // Eligibility is the last adapter call before the service rechecks the live target.
+        canInterrupt: () =>
+          Effect.sync(() => {
+            if (change === "revoked-during-eligibility") current = false;
+            if (change === "replaced-during-eligibility") exact.generation = "generation-2";
+            return true;
+          }),
+        interrupt: (input) =>
+          Effect.gen(function* () {
+            adapterEntries++;
+            if (change === "changed-before-native") current = false;
+            if (!(yield* input.isCurrent)) return "stale" as const;
+            nativeCalls.push({
+              runId: input.runId,
+              attemptId: input.attemptId,
+              providerTurnId: input.providerTurnId,
+              nativeThreadId: input.nativeThreadId,
+              nativeTurnId: input.nativeTurnId,
+            });
+            if (change === "timeout")
+              return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+                driver,
+                providerThreadId: target.providerThreadId,
+                providerTurnId: target.providerTurnId,
+                timeoutMs: 10,
+              });
+            return "interrupted" as const;
+          }),
+      },
+    };
+    const settled = {
+      ...context,
+      message: undefined,
+      providerTurn: { ...context.providerTurn, status: "interrupted" as const },
+      attempt: { ...context.attempt, status: "interrupted" as const },
+    };
+    const layerControl = ProviderTurnControlService.layer.pipe(
+      Layer.provide(Layer.mock(ProjectKnowledge.ProjectKnowledge)({})),
+      Layer.provide(disabledLayer),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getPolicyOwnedInterruptContext: () => Effect.succeed(current ? context : undefined),
+            getProviderControlContext: () => Effect.succeed(settled),
+          }),
+          layerSessions(providerSessionId, runtime, exact),
+          Layer.mock(EventSink.EventSinkV2)({ latestSequence: () => Effect.succeed(0) }),
+          McpAppModelContext.layerEmpty,
+        ),
+      ),
+    );
+    const result = yield* Effect.gen(function* () {
+      const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+      return yield* control.interruptExact({ threadId, target });
+    }).pipe(Effect.provide(layerControl), Effect.result);
+    const reachesAdapter =
+      change === "current" || change === "timeout" || change === "changed-before-native";
+    assert.equal(adapterEntries, reachesAdapter ? 1 : 0);
+    assert.deepEqual(
+      nativeCalls,
+      change === "current" || change === "timeout"
+        ? [
+            {
+              runId: target.runId,
+              attemptId: target.attemptId,
+              providerTurnId: target.providerTurnId,
+              nativeThreadId: "native-thread",
+              nativeTurnId: "native-turn",
+            },
+          ]
+        : [],
+    );
+    if (change === "timeout") {
+      assert.equal(result._tag, "Failure");
+      if (result._tag === "Failure")
+        assert.isTrue(
+          result.failure._tag === "ProviderTurnControlError" && result.failure.unresponsive,
+        );
+    } else {
+      assert.equal(result._tag, "Success");
+      if (result._tag === "Success")
+        assert.equal(result.success, change === "current" ? "interrupted" : "stale");
+    }
+  }),
+);
+
+it.effect.each([
+  { name: "no live runtime", expected: "unavailable" },
+  { name: "no exact capability", expected: "unavailable" },
+  { name: "another provider instance", expected: "stale-decision" },
+  // A user's Stop goes on with the ordinary interrupt; a plugin's own request waits.
+  { name: "adapter declines the target", expected: "unavailable" },
+  { name: "adapter declines a plugin's request", expected: "busy" },
+  { name: "eligible", expected: undefined },
+] as const)(
+  "admits an exact interrupt only against a live capable runtime: $name",
+  ({ name, expected }) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const { threadId, providerSessionId, providerThread, target, context } =
+        makeExactInterruptFixture(now);
+      const { policyWork, runtimeGeneration } = target;
+      const base = makeRuntimeWithoutExactInterrupt(now, providerSessionId);
+      const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
+        ...base,
+        ...(name === "another provider instance"
+          ? { instanceId: ProviderInstanceId.make("other-instance") }
+          : {}),
+        ...(name === "no exact capability"
+          ? {}
+          : {
+              exactInterrupt: {
+                canInterrupt: () => Effect.succeed(!name.startsWith("adapter declines")),
+                interrupt: () => Effect.die("Admission must not interrupt."),
+              },
+            }),
+      };
+      const layerControl = ProviderTurnControlService.layer.pipe(
+        Layer.provide(Layer.mock(ProjectKnowledge.ProjectKnowledge)({})),
+        Layer.provide(disabledLayer),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadRecords: () =>
+                Effect.succeed({
+                  runs: [context.run],
+                  attempts: [context.attempt],
+                  providerThreads: [providerThread],
+                  providerTurns: [context.providerTurn],
+                } as never),
+              assertThreadPolicyWork: () => Effect.undefined,
+            }),
+            layerSessions(
+              providerSessionId,
+              runtime,
+              name === "no live runtime" ? undefined : { generation: runtimeGeneration },
+            ),
+            Layer.mock(EventSink.EventSinkV2)({ updateSteer: () => Effect.succeed(true) }),
+            McpAppModelContext.layerEmpty,
+          ),
+        ),
+      );
+      const result = yield* Effect.gen(function* () {
+        const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+        return yield* control.prepareExactInterrupt({
+          threadId,
+          requestId: target.requestId,
+          sourceCommandId: target.sourceCommandId,
+          runId: target.runId,
+          messageId: target.messageId,
+          attemptId: target.attemptId,
+          providerThreadId: target.providerThreadId,
+          providerTurnId: target.providerTurnId,
+          ...(name === "adapter declines a plugin's request"
+            ? {}
+            : {
+                stoppedWork: {
+                  parentThreadId: policyWork.parentThreadId,
+                  childThreadId: threadId,
+                  runId: target.runId,
+                  messageId: target.messageId,
+                  policyWork,
+                  attemptId: target.attemptId,
+                  providerTurnId: target.providerTurnId,
+                },
+              }),
+        });
+      }).pipe(Effect.provide(layerControl), Effect.result);
+      if (expected === undefined) {
+        assert.equal(result._tag, "Success");
+        if (result._tag === "Success") assert.deepEqual(result.success, target);
+      } else {
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") {
+          assert.equal(result.failure._tag, "ThreadPolicyRefusal");
+          if (result.failure._tag === "ThreadPolicyRefusal")
+            assert.equal(result.failure.reason, expected);
+        }
+      }
+    }),
 );

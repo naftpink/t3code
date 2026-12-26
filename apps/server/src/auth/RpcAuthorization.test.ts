@@ -2,10 +2,12 @@ import {
   AuthEnvironmentMaintainScope,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
+  AuthNativeInputScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
   DEFAULT_SERVER_SETTINGS,
+  BUILTIN_CHAT_POLICY_BINDING,
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -27,8 +29,9 @@ import {
   WS_METHODS,
   WsRpcGroup,
   WsProjectCodeRpcGroup,
+  clientRpcRequiredScopes,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "effect-rstest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -47,11 +50,235 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it.effect(
+    "rejects scoped policy mutations and receipt recovery before invoking their handlers",
+    () =>
+      Effect.gen(function* () {
+        const {
+          getScopedThreadPolicy: read,
+          getThreadPolicyApprovalMessage: heldMessage,
+          rebindThreadPolicy: rebind,
+          recoverThreadPolicy: recover,
+        } = ORCHESTRATION_V2_WS_METHODS;
+        const group = WsRpcGroup.omit(
+          ...[...WsRpcGroup.requests.keys()].filter(
+            (
+              tag,
+            ): tag is Exclude<
+              keyof typeof RPC_REQUIRED_SCOPES,
+              typeof read | typeof heldMessage | typeof rebind | typeof recover
+            > => tag !== read && tag !== heldMessage && tag !== rebind && tag !== recover,
+          ),
+        );
+        const unexpected = () => Effect.die("Unauthorised policy handler invoked");
+        const handlers = group.toLayer({
+          [read]: unexpected,
+          [heldMessage]: unexpected,
+          [rebind]: unexpected,
+          [recover]: unexpected,
+        });
+        const client = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope])),
+          ),
+        );
+        const request = {
+          commandId: CommandId.make("policy:authorization"),
+          expectedBindingRevision: 1,
+          selection: BUILTIN_CHAT_POLICY_BINDING,
+          scope: {
+            environmentId: EnvironmentId.make("environment:scope"),
+            projectId: ProjectId.make("project:scope"),
+            threadId: ThreadId.make("thread:scope"),
+          },
+        };
+        for (const method of [rebind, recover]) {
+          expect(yield* client[method](request).pipe(Effect.flip)).toMatchObject({
+            _tag: "EnvironmentAuthorizationError",
+            requiredPermission: AuthOrchestrationOperateScope,
+          });
+        }
+        const operateOnly = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+          ),
+        );
+        expect(yield* Effect.flip(operateOnly[read]({ scope: request.scope }))).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+          requiredPermission: AuthOrchestrationReadScope,
+        });
+        expect(
+          yield* Effect.flip(
+            operateOnly[heldMessage]({ scope: request.scope, proposalId: "approval:scope" }),
+          ),
+        ).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+          requiredPermission: AuthOrchestrationReadScope,
+        });
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("requires both filesystem and orchestration reads for exact source", () =>
+    Effect.gen(function* () {
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (
+            tag,
+          ): tag is Exclude<
+            keyof typeof RPC_REQUIRED_SCOPES,
+            typeof WS_METHODS.projectsReadFile | typeof WS_METHODS.pullRequestsReadRevisionFile
+          > =>
+            tag !== WS_METHODS.projectsReadFile && tag !== WS_METHODS.pullRequestsReadRevisionFile,
+        ),
+      );
+      const result = { relativePath: "src.ts", contents: "text", byteLength: 4, truncated: false };
+      const handlers = group.toLayer({
+        [WS_METHODS.projectsReadFile]: () => Effect.succeed(result),
+        [WS_METHODS.pullRequestsReadRevisionFile]: () => Effect.succeed({ status: "unavailable" }),
+      });
+      const readWorkspace = { cwd: "/repo", relativePath: "src.ts" };
+      const readReview = {
+        projectId: ProjectId.make("project"),
+        threadId: ThreadId.make("thread"),
+        host: "github.com",
+        repository: "acme/web",
+        number: 7,
+        side: "head" as const,
+        commit: "a".repeat(40),
+        path: "src.ts",
+      };
+      const scopes = [AuthOrchestrationReadScope, AuthFilesystemReadScope];
+      for (const granted of scopes) {
+        const client = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([granted]))),
+        );
+        const requiredPermission = scopes.find((scope) => scope !== granted);
+        expect(
+          yield* Effect.flip(
+            client[WS_METHODS.projectsReadFile]({ ...readWorkspace, includeSourceIdentity: true }),
+          ),
+        ).toMatchObject({ _tag: "EnvironmentAuthorizationError", requiredPermission });
+        expect(
+          yield* Effect.flip(client[WS_METHODS.pullRequestsReadRevisionFile](readReview)),
+        ).toMatchObject({ _tag: "EnvironmentAuthorizationError", requiredPermission });
+        if (granted === AuthFilesystemReadScope) {
+          expect(yield* client[WS_METHODS.projectsReadFile](readWorkspace)).toEqual(result);
+        }
+      }
+      const client = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+      );
+      expect(
+        yield* client[WS_METHODS.projectsReadFile]({
+          ...readWorkspace,
+          includeSourceIdentity: true,
+        }),
+      ).toEqual(result);
+      expect(yield* client[WS_METHODS.pullRequestsReadRevisionFile](readReview)).toEqual({
+        status: "unavailable",
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("separates plugin read access from command dispatch", () =>
+    Effect.gen(function* () {
+      const dispatched: string[] = [];
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (
+            tag,
+          ): tag is Exclude<
+            keyof typeof RPC_REQUIRED_SCOPES,
+            typeof WS_METHODS.pluginsInvoke | typeof WS_METHODS.pluginsCommand
+          > => tag !== WS_METHODS.pluginsInvoke && tag !== WS_METHODS.pluginsCommand,
+        ),
+      );
+      const handlers = group.toLayer({
+        [WS_METHODS.pluginsCommand]: ({ requestId, commandId }) =>
+          Effect.sync(() => {
+            dispatched.push(commandId);
+            return { requestId, commandId, value: null, revision: 1, replayed: false };
+          }),
+        [WS_METHODS.pluginsInvoke]: ({ requestId }) =>
+          Effect.sync(() => {
+            dispatched.push(requestId);
+            return { requestId, value: "Thread context" };
+          }),
+      });
+      const input = {
+        pluginId: "example/context",
+        releaseId: "v1",
+        generation: "generation",
+        operationId: "read-context",
+        operationVersion: "1",
+        requestId: "request:scope",
+        scope: {
+          environmentId: EnvironmentId.make("environment:scope"),
+          projectId: ProjectId.make("project:scope"),
+          threadId: ThreadId.make("thread:scope"),
+        },
+        input: {},
+      };
+      const denied = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthSettingsWriteScope]))),
+      );
+      const error = yield* denied[WS_METHODS.pluginsInvoke](input).pipe(Effect.flip);
+      expect(error).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationReadScope,
+      });
+      expect(dispatched).toEqual([]);
+
+      const allowed = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
+      );
+      expect(yield* allowed[WS_METHODS.pluginsInvoke](input)).toEqual({
+        requestId: "request:scope",
+        value: "Thread context",
+      });
+      const command = {
+        ...input,
+        commandId: CommandId.make("command:scope"),
+        commandName: "set",
+        commandVersion: "1",
+        domainId: "notes",
+      };
+      const refused = yield* allowed[WS_METHODS.pluginsCommand](command).pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationOperateScope,
+      });
+      expect(dispatched).toEqual(["request:scope"]);
+      const operator = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+        ),
+      );
+      expect(yield* operator[WS_METHODS.pluginsCommand](command)).toMatchObject({
+        commandId: command.commandId,
+        revision: 1,
+      });
+      expect(dispatched).toEqual(["request:scope", "command:scope"]);
+    }).pipe(Effect.scoped),
+  );
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,
       WS_METHODS.scheduledTasksGetWebhookDelivery,
       WS_METHODS.scheduledTasksRotateWebhookToken,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+  });
+
+  it("lets readers see plugin approval requests but not answer or recover them", () => {
+    expect(requiredScopeForRpcMethod(ORCHESTRATION_V2_WS_METHODS.listThreadPolicyApprovals)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    for (const method of [
+      ORCHESTRATION_V2_WS_METHODS.respondThreadPolicyApproval,
+      ORCHESTRATION_V2_WS_METHODS.recoverThreadPolicyApproval,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
@@ -106,11 +333,8 @@ describe("RPC authorization scopes", () => {
     );
   });
 
-  it("requires filesystem read permission for project code queries and index events", () => {
+  it("requires filesystem read permission for project code queries", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.projectCodeQuery)).toBe(AuthFilesystemReadScope);
-    expect(requiredScopeForRpcMethod(WS_METHODS.projectCodeSubscribeIndex)).toBe(
-      AuthFilesystemReadScope,
-    );
   });
 
   it("requires thread read permission for file history, which joins files to threads", () => {
@@ -192,11 +416,6 @@ const projectCodeClient = (scopes: Parameters<typeof RpcAuthorization.layer>[0])
               }),
             ),
           ),
-          group.toLayerHandler(WS_METHODS.projectCodeSubscribeIndex, () =>
-            Stream.fromEffect(
-              Effect.sync(() => handled.push(WS_METHODS.projectCodeSubscribeIndex)),
-            ).pipe(Stream.flatMap(() => Stream.never)),
-          ),
           RpcAuthorization.layer(scopes),
         ),
       ),
@@ -212,21 +431,6 @@ it.effect("denies project code queries before the handler without filesystem rea
         projectId: ProjectId.make("project-1"),
         query: { operation: "status" },
       }).pipe(Effect.flip),
-    ).toMatchObject({
-      _tag: "EnvironmentAuthorizationError",
-      requiredPermission: AuthFilesystemReadScope,
-    });
-    expect(handled).toEqual([]);
-  }).pipe(Effect.scoped),
-);
-
-it.effect("denies index events before the handler without filesystem read permission", () =>
-  Effect.gen(function* () {
-    const { client, handled } = yield* projectCodeClient([AuthOrchestrationReadScope]);
-    expect(
-      yield* client[WS_METHODS.projectCodeSubscribeIndex]({
-        projectId: ProjectId.make("project-1"),
-      }).pipe(Stream.runDrain, Effect.flip),
     ).toMatchObject({
       _tag: "EnvironmentAuthorizationError",
       requiredPermission: AuthFilesystemReadScope,
@@ -883,6 +1087,140 @@ it.effect("answering a secret request with a reference needs provider management
         Effect.flip,
       ),
     ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+  }),
+);
+
+it.effect("requires settings permission to manage only host-pinned companions", () =>
+  Effect.gen(function* () {
+    const method = WS_METHODS.serverManageFeatureCompanions;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ),
+    );
+    const handler = group.toLayerHandler(method, () =>
+      Effect.succeed({ releases: [], companions: [], canRollback: false, overridden: false }),
+    );
+    const clientWith = (...scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handler, RpcAuthorization.layer(scopes))),
+      );
+    const input = { action: "enable", manifestSha256: "a".repeat(64) } as const;
+    const reader = yield* clientWith(AuthOrchestrationReadScope);
+    expect(yield* reader[method](input).pipe(Effect.flip)).toMatchObject({
+      requiredPermission: AuthSettingsWriteScope,
+    });
+    const operator = yield* clientWith(AuthSettingsWriteScope);
+    expect(yield* operator[method](input)).toMatchObject({ companions: [] });
+  }),
+);
+
+it.effect("requires native input as well as settings to grant Peekaboo input", () =>
+  Effect.gen(function* () {
+    const method = WS_METHODS.serverManagePeekabooAccess;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ),
+    );
+    const handler = group.toLayerHandler(method, () =>
+      Effect.succeed({
+        executionHost: null,
+        companion: "absent" as const,
+        access: null,
+        os: { state: "unknown" as const, reason: "unsupported-host" as const },
+      }),
+    );
+    const clientWith = (...scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handler, RpcAuthorization.layer(scopes))),
+      );
+    const enable = {
+      action: "enable",
+      environmentId: EnvironmentId.make("mac"),
+      executionHost: "a".repeat(64),
+    } as const;
+    const settings = yield* clientWith(AuthSettingsWriteScope);
+    for (const input of [
+      enable,
+      { ...enable, action: "set-level", level: "full", grantId: "prior" } as const,
+    ])
+      expect(yield* settings[method](input).pipe(Effect.flip)).toMatchObject({
+        requiredPermission: AuthNativeInputScope,
+      });
+    // Narrowing or reading access never needs more than settings.
+    for (const input of [
+      { action: "status" },
+      { action: "revoke" },
+      { action: "set-level", level: "observe" },
+    ] as const)
+      expect(yield* settings[method](input)).toMatchObject({ access: null });
+    const reader = yield* clientWith(AuthOrchestrationReadScope, AuthNativeInputScope);
+    expect(yield* reader[method]({ action: "status" }).pipe(Effect.flip)).toMatchObject({
+      requiredPermission: AuthSettingsWriteScope,
+    });
+    const owner = yield* clientWith(AuthSettingsWriteScope, AuthNativeInputScope);
+    expect(yield* owner[method](enable)).toMatchObject({ access: null });
+  }),
+);
+
+it.effect("manages provider plugins only with terminal, provider and maintenance grants", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.serverManageProviderPlugins
+        > => tag !== WS_METHODS.serverManageProviderPlugins,
+      ),
+    );
+    const handled: string[] = [];
+    const handler = group.toLayerHandler(WS_METHODS.serverManageProviderPlugins, ({ action }) =>
+      Effect.sync(() => {
+        handled.push(action);
+        return { plugins: [], canRollback: false, overridden: false };
+      }),
+    );
+    const clientWith = (...scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handler, RpcAuthorization.layer(scopes))),
+      );
+    const all = [
+      AuthTerminalOperateScope,
+      AuthProvidersManageScope,
+      AuthEnvironmentMaintainScope,
+    ] as const;
+    const inputs = [
+      { action: "status" },
+      { action: "add", url: "https://plugins.example/provider.json" },
+      { action: "disable" },
+      { action: "rollback" },
+    ] as const;
+
+    for (const missing of all) {
+      const narrow = yield* clientWith(...all.filter((scope) => scope !== missing));
+      for (const input of inputs) {
+        expect(
+          yield* narrow[WS_METHODS.serverManageProviderPlugins](input).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: missing });
+      }
+    }
+    expect(handled).toEqual([]);
+
+    const full = yield* clientWith(...all);
+    for (const input of inputs) yield* full[WS_METHODS.serverManageProviderPlugins](input);
+    expect(handled).toEqual(["status", "add", "disable", "rollback"]);
+    // The plugin catalog also runs publisher code, and adding a registry offers it.
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.serverChangePlugins, {
+        action: "addRegistry",
+        url: "https://plugins.example/registry.json",
+      }),
+    ).toEqual(all);
+    // Restarting loads what those changes selected.
+    expect(clientRpcRequiredScopes(WS_METHODS.serverRestart, {})).toEqual(all);
   }),
 );
 

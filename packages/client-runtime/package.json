@@ -51,6 +51,14 @@
       "types": "./src/weekdayLabel.ts",
       "default": "./src/weekdayLabel.ts"
     },
+    "./thread-policy-approval": {
+      "types": "./src/threadPolicyApproval.ts",
+      "default": "./src/threadPolicyApproval.ts"
+    },
+    "./thread-policy-default": {
+      "types": "./src/threadPolicyDefault.ts",
+      "default": "./src/threadPolicyDefault.ts"
+    },
     "./thread-row-layout": {
       "types": "./src/threadRowLayout.ts",
       "default": "./src/threadRowLayout.ts"
@@ -199,6 +207,10 @@
       "types": "./src/connectDeviceNotices.ts",
       "default": "./src/connectDeviceNotices.ts"
     },
+    "./settings-file-notice": {
+      "types": "./src/settingsFileNotice.ts",
+      "default": "./src/settingsFileNotice.ts"
+    },
     "./host-pressure-dismissals": {
       "types": "./src/hostPressureDismissals.ts",
       "default": "./src/hostPressureDismissals.ts"
@@ -226,6 +238,26 @@
     "./errors": {
       "types": "./src/errors/index.ts",
       "default": "./src/errors/index.ts"
+    },
+    "./rpc/thread-policies": {
+      "types": "./src/rpc/threadPolicies.ts",
+      "default": "./src/rpc/threadPolicies.ts"
+    },
+    "./rpc/thread-policy-approvals": {
+      "types": "./src/rpc/threadPolicyApprovals.ts",
+      "default": "./src/rpc/threadPolicyApprovals.ts"
+    },
+    "./rpc/feature-commands": {
+      "types": "./src/rpc/featureCommands.ts",
+      "default": "./src/rpc/featureCommands.ts"
+    },
+    "./rpc/feature-operations": {
+      "types": "./src/rpc/featureOperations.ts",
+      "default": "./src/rpc/featureOperations.ts"
+    },
+    "./rpc/feature-subscriptions": {
+      "types": "./src/rpc/featureSubscriptions.ts",
+      "default": "./src/rpc/featureSubscriptions.ts"
     },
     "./rpc": {
       "types": "./src/rpc/index.ts",
@@ -571,6 +603,10 @@
       "types": "./src/state/pendingUserInput.ts",
       "default": "./src/state/pendingUserInput.ts"
     },
+    "./state/plugin-activity": {
+      "types": "./src/state/pluginActivity.ts",
+      "default": "./src/state/pluginActivity.ts"
+    },
     "./state/thread-requests": {
       "types": "./src/state/threadRequests.ts",
       "default": "./src/state/threadRequests.ts"
@@ -823,6 +859,10 @@
       "types": "./src/modelEvaluations/index.ts",
       "default": "./src/modelEvaluations/index.ts"
     },
+    "./pluginGeneration": {
+      "types": "./src/pluginGeneration/index.ts",
+      "default": "./src/pluginGeneration/index.ts"
+    },
     "./externalHistory": {
       "types": "./src/externalHistory/index.ts",
       "default": "./src/externalHistory/index.ts"
@@ -846,16 +886,33 @@
     "./provider-plugins": {
       "types": "./src/providerPlugins.ts",
       "import": "./src/providerPlugins.ts"
+    },
+    "./state/pluginPreviews": {
+      "types": "./src/state/pluginPreviews.ts",
+      "default": "./src/state/pluginPreviews.ts"
+    },
+    "./preview/plugin-preview-image": {
+      "types": "./src/preview/pluginPreviewImage.ts",
+      "default": "./src/preview/pluginPreviewImage.ts"
+    },
+    "./client-feature-services": {
+      "types": "./src/clientFeatureServices.ts",
+      "default": "./src/clientFeatureServices.ts"
+    },
+    "./native-feature-services": {
+      "types": "./src/nativeFeatureServices.ts",
+      "default": "./src/nativeFeatureServices.ts"
     }
   },
   "scripts": {
-    "test": "vp test run"
+    "test": "rs test run"
   },
   "dependencies": {
     "@noble/hashes": "catalog:",
     "@pierre/diffs": "catalog:",
     "@t3tools/contracts": "workspace:*",
     "@t3tools/issue-tracker-linear": "workspace:*",
+    "@t3tools/plugin-api": "workspace:*",
     "@t3tools/provider-acp-registry": "workspace:*",
     "@t3tools/provider-core": "workspace:*",
     "@t3tools/provider-cursor": "workspace:*",
@@ -878,12 +935,12 @@
     "unbash": "^5.0.0"
   },
   "devDependencies": {
-    "@effect/vitest": "catalog:",
+    "@rstest/core": "catalog:",
     "@types/mdast": "^4.0.4",
     "@types/three": "0.180.0",
+    "effect-rstest": "catalog:",
     "remark-gfm": "catalog:",
     "remark-parse": "catalog:",
-    "unified": "catalog:",
-    "vite-plus": "catalog:"
+    "unified": "catalog:"
   }
 }

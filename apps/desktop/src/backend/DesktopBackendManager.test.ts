@@ -13,7 +13,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it } from "effect-rstest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -439,6 +439,42 @@ describe("DesktopBackendManager", () => {
       yield* Deferred.succeed(finishOutputDrain, void 0);
       assert.equal((yield* Fiber.join(runFiber)).code.pipe(Option.getOrUndefined), 1);
     }),
+  );
+
+  it.effect("is not ready once its process exits, while a leftover child holds the output", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+        let starts = 0;
+        const shutdowns = yield* Queue.unbounded<void>();
+        const instance = yield* makeTestInstance({
+          spawnerLayer: Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              Effect.succeed(
+                makeProcess({
+                  stdout: Stream.never,
+                  exitCode: ++starts > 1 ? Effect.never : Deferred.await(exit),
+                }),
+              ),
+            ),
+          ),
+          onShutdown: Queue.offer(shutdowns, undefined).pipe(Effect.asVoid),
+        });
+        yield* instance.start;
+        assert.isTrue(yield* instance.waitForReady(Duration.infinity));
+        yield* Deferred.succeed(exit, ChildProcessSpawner.ExitCode(1));
+        // The test clock stands still, so the output has not been given up on.
+        yield* Queue.take(shutdowns);
+        assert.isFalse((yield* instance.snapshot).ready);
+        const waiting = yield* Effect.forkChild(instance.waitForReady(Duration.infinity));
+        yield* TestClock.adjust(Duration.seconds(4));
+        assert.isUndefined(waiting.pollUnsafe());
+        yield* TestClock.adjust(Duration.seconds(2));
+        assert.isTrue(yield* Fiber.join(waiting));
+        assert.equal(yield* Queue.size(shutdowns), 0);
+      }),
+    ).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("publishes the WSL backend on Windows Tailscale once loopback forwarding is up", () =>

@@ -1,6 +1,7 @@
 import { pipe } from "effect/Function";
 import {
   secretRequestAnswerInput,
+  secretRequestBrowserTarget,
   secretRequestDisplay,
   secretRequestFailureMessage,
   secretRequestInputs,
@@ -8,6 +9,7 @@ import {
   secretRequestPrivacyNote,
   secretRequestReasonParts,
   secretRequestReference,
+  secretRequestSaveLabel,
   secretRequestSources,
   secretRequestValue,
   type SecretRequestInput,
@@ -31,6 +33,7 @@ import { T, useGT, useMessages } from "gt-react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
+  ClockIcon,
   EyeIcon,
   EyeOffIcon,
   KeyRoundIcon,
@@ -38,7 +41,7 @@ import {
   MinusIcon,
   ShieldCheckIcon,
 } from "lucide-react";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { Fragment, useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 
 import { serverEnvironment } from "../../state/server";
@@ -59,13 +62,19 @@ export function SecretRequestCard(props: {
   const { item } = props;
   const messages = useMessages();
   const display = secretRequestDisplay(item, props.visibility, messages);
-  if (display.kind === "answered" || display.kind === "pending-elsewhere") {
+  if (
+    display.kind === "answered" ||
+    display.kind === "pending-elsewhere" ||
+    display.kind === "ended"
+  ) {
     const Icon =
       display.kind === "pending-elsewhere"
         ? LockIcon
-        : display.outcome === "saved"
-          ? CheckIcon
-          : MinusIcon;
+        : display.kind === "ended"
+          ? ClockIcon
+          : display.outcome === "saved"
+            ? CheckIcon
+            : MinusIcon;
     return (
       <WorkLogRow
         data-v2-item-type={item.type}
@@ -152,9 +161,9 @@ function PendingSecretRequestForm(props: {
   const inputId = (index: number) => `${formId}-${index}`;
   const describedBy = error !== null ? `${privacyId} ${errorId}` : privacyId;
   const canSave =
-    source === null
+    sourceId === null
       ? secretRequestAnswerInput(item, { type: "save", values }) !== null
-      : reference.trim().length > 0;
+      : source?.available === true && reference.trim().length > 0;
 
   const send = async (reply: SecretRequestReply) => {
     const input = secretRequestAnswerInput(item, reply);
@@ -186,16 +195,18 @@ function PendingSecretRequestForm(props: {
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (source === null) {
+    if (sourceId !== null && !source?.available) return;
+    if (sourceId === null) {
       void send({ type: "save", values });
-    } else if (secretRequestReference(source, reference) === undefined) {
+    } else if (source && secretRequestReference(source, reference) === undefined) {
       setError(source.invalidReferenceMessage);
-    } else {
+    } else if (source) {
       void send({ type: "reference", source, reference });
     }
   };
 
   const reason = secretRequestReasonParts(item);
+  const browserTarget = secretRequestBrowserTarget(item, messages);
   const privacyNote = secretRequestPrivacyNote(item, messages);
   const prefix = !multiple && VARIABLE_NAME.test(item.label) ? item.label : null;
   const field = (input: SecretRequestInput, index: number) => (
@@ -282,11 +293,27 @@ function PendingSecretRequestForm(props: {
             {reason.after}
           </p>
         ) : null}
+        {browserTarget.length > 0 ? (
+          <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 px-1 text-sm">
+            {browserTarget.map(({ label, value }) => (
+              <Fragment key={label}>
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="min-w-0 wrap-anywhere text-foreground" dir="auto">
+                  {value}
+                </dd>
+              </Fragment>
+            ))}
+          </dl>
+        ) : null}
+        {/* Shown outright, because the person should know this before typing. */}
+        {browserTarget.length > 0 ? (
+          <p className="px-1 text-sm text-muted-foreground">{privacyNote}</p>
+        ) : null}
         {multiple ? <div className="flex min-w-0 flex-col gap-2">{inputs.map(field)}</div> : null}
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {sources.length > 0 ? (
+          {sources.length > 0 || sourceId !== null ? (
             <SecretSourceSelect
-              value={source?.id ?? null}
+              value={sourceId}
               sources={sources}
               label={item.label}
               disabled={submitting}
@@ -298,7 +325,7 @@ function PendingSecretRequestForm(props: {
           ) : null}
           {multiple ? null : (
             <div className={prefix ? "min-w-0 grow basis-72" : "min-w-40 flex-1"}>
-              {source === null ? (
+              {sourceId === null ? (
                 inputs.map(field)
               ) : (
                 <InputGroup>
@@ -310,9 +337,9 @@ function PendingSecretRequestForm(props: {
                     autoCorrect="off"
                     autoCapitalize="off"
                     spellCheck={false}
-                    placeholder={source.referencePlaceholder}
+                    placeholder={source?.referencePlaceholder}
                     value={reference}
-                    disabled={submitting}
+                    disabled={submitting || source?.available !== true}
                     aria-invalid={error !== null || undefined}
                     aria-describedby={describedBy}
                     onChange={(event) => {
@@ -327,7 +354,7 @@ function PendingSecretRequestForm(props: {
           {/* One group, so a narrow pane wraps both buttons together. */}
           <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1">
             <Button type="submit" disabled={submitting || !canSave}>
-              <T>Save securely</T>
+              {secretRequestSaveLabel(item, messages)}
             </Button>
             <Button
               type="button"

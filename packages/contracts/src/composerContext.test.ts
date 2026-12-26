@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@rstest/core";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -6,6 +6,7 @@ import {
   COMPOSER_CONTEXT_KINDS,
   ComposerContextRecord,
   OrchestrationMessageContext,
+  PluginContextPrepared,
 } from "./composerContext.ts";
 
 const decodeRecord = Schema.decodeUnknownOption(ComposerContextRecord);
@@ -193,5 +194,52 @@ describe("ReviewCommentContextRecord", () => {
       filePath,
     });
     expect(Option.getOrThrow(decoded)).toMatchObject({ kind: "review-comment", filePath });
+  });
+});
+
+describe("prepared plugin context", () => {
+  it("keeps scoped drafts distinct from web receipts and rejects malformed envelopes", () => {
+    const receipt = { ...base, kind: "plugin", label: "Build", payload: { generation: "active" } };
+    const draft = {
+      ...receipt,
+      contextId: "build",
+      pluginId: "example/build",
+      codecId: "excerpt",
+      schemaVersion: 1,
+      required: true,
+      scope: { environmentId: "local", projectId: "project", threadId: null },
+      scopePolicy: "block",
+      sources: [{ sourceId: "build", sourceRevision: "r1" }],
+      payload: { lines: ["done"] },
+      prepared: { releaseId: "v1", text: "Previous send", sources: [] },
+    };
+    const context = { version: 1, records: [draft, receipt] };
+    expect(decodeContext(context)).toEqual(context);
+    for (const invalid of [
+      { required: "yes" },
+      { schemaVersion: 0 },
+      { payload: undefined },
+      { payload: "x".repeat(64_001) },
+      { sources: [{ sourceId: "build" }] },
+      { scopePolicy: "drop" },
+      { scope: undefined },
+    ]) {
+      expect(Option.isNone(decodeRecord({ ...draft, ...invalid }))).toBe(true);
+    }
+  });
+
+  it("requires a revision for every source in the immutable sent snapshot", () => {
+    const valid = Schema.is(PluginContextPrepared);
+    const source = { sourceId: "message/1", sourceRevision: "rev-1" };
+    const prepared = { releaseId: "v1", text: "Summary", sources: [source] };
+    expect(valid(prepared)).toBe(true);
+    expect(valid({ ...prepared, sources: [{ sourceId: source.sourceId }] })).toBe(false);
+    expect(
+      valid({
+        ...prepared,
+        sources: Array.from({ length: 65 }, (_, i) => ({ ...source, sourceId: String(i) })),
+      }),
+    ).toBe(false);
+    expect(valid({ ...prepared, text: "a".repeat(64_001) })).toBe(false);
   });
 });

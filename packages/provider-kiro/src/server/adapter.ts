@@ -44,6 +44,7 @@ import {
   kiroApprovalPresentation,
   kiroAutopilotValue,
   kiroPermissionDisposition,
+  kiroRequestedT3Tool,
   makeKiroAcpRuntime,
 } from "./acpSupport.ts";
 
@@ -110,11 +111,10 @@ const kiroSteering = {
           onSome: (decoded) => Effect.succeed(decoded.messageId),
           onNone: () =>
             Effect.fail(
-              new EffectAcpErrors.AcpRequestError({
-                code: -32603,
-                errorMessage: "Kiro did not queue the steering message.",
+              new EffectAcpErrors.AcpProtocolParseError({
+                operation: "decode-wire-message",
                 method: KIRO_STEER_METHOD,
-                data: result,
+                cause: result,
               }),
             ),
         }),
@@ -545,6 +545,7 @@ function makeKiroAcpAdapterFlavor(options: KiroAdapterOptions): AcpAdapterFlavor
     // `session/prompt` and run the turn to completion.
     cancelAfterPromptStarts: { isStart: isKiroPromptActivity, bound: KIRO_CANCEL_HOLD_BOUND },
     permissionDisposition: kiroPermissionDisposition,
+    requestedT3Tool: kiroRequestedT3Tool,
     approvalOptions: kiroApprovalOptions,
     approvalPresentation: kiroApprovalPresentation,
     compactSession: kiroCompactSession,

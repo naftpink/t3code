@@ -29,6 +29,8 @@ import type * as Types from "effect/Types";
 import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationReadScope,
   AuthSessionId,
   DeviceToolError,
   managedCapabilityDenial,
@@ -53,6 +55,11 @@ import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as DomainCommit from "../plugins/DomainCommit.ts";
+import * as FeaturePreviews from "../plugins/FeaturePreviews.ts";
+import * as PeekabooAccess from "../plugins/PeekabooAccess.ts";
+import * as FeatureRuntime from "../plugins/FeatureRuntime.ts";
+import type { ToolDispatch } from "../plugins/FeatureToolDispatch.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -65,6 +72,7 @@ import {
   toolOutcome,
 } from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import * as AgentRequests from "./AgentRequests.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -73,6 +81,7 @@ import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import {
+  activityTargetsFromToolItem,
   compactT3McpToolOutput,
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
   MAX_TOOL_OUTPUT_IMAGES,
@@ -99,6 +108,7 @@ import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
+import * as FeatureToolkit from "./toolkits/features/toolkit.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
@@ -446,8 +456,38 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.map(Option.getOrUndefined),
           );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    const client = limited.client;
+    const hasFileAccess = limited.capabilities.has("project-code");
+    const isSessionCurrent = Effect.suspend(() => {
+      if (client === undefined)
+        return registry
+          .resolve(token)
+          .pipe(
+            Effect.map(
+              (current) =>
+                current !== undefined &&
+                current.thread.providerSessionId === limited.thread?.providerSessionId &&
+                current.environmentId === limited.environmentId &&
+                current.thread.threadId === limited.thread?.threadId &&
+                current.capabilities.has("orchestration") &&
+                (!hasFileAccess || current.capabilities.has("project-code")),
+            ),
+          );
+      if (Option.isNone(sessions)) return Effect.succeed(false);
+      return sessions.value.verify(token).pipe(
+        Effect.map(
+          (session) =>
+            session.sessionId === client.sessionId &&
+            (session.peerLink === true) === (client.linked === true) &&
+            session.scopes.includes(AuthOrchestrationReadScope) &&
+            (!hasFileAccess || session.scopes.includes(AuthFilesystemReadScope)),
+        ),
+        Effect.orElseSucceed(() => false),
+      );
+    });
     return {
       ...limited,
+      isSessionCurrent,
       questionCursor:
         limited.client?.linked === true
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
@@ -841,9 +881,14 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                   : undefined;
               // Providers replay images on later requests, and some reject them; include images only when requested.
               if (screenshotPath !== undefined && !includeImage) {
+                const activityTargets = activityTargetsFromToolItem({
+                  toolName: tool.name,
+                  output: page,
+                });
                 const saved = {
                   url: cutText(snapshot.url, MAX_SNAPSHOT_IDENTIFIER_CHARS),
                   screenshotPath,
+                  ...(activityTargets.length > 0 ? { activityTargets } : {}),
                 };
                 return new McpSchema.CallToolResult({
                   isError: false,
@@ -1402,7 +1447,7 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
                     : undefined;
                 const output =
                   exit._tag === "Success"
-                    ? (screenshot ?? compactT3McpToolOutput(toolName, exit.value))
+                    ? (screenshot ?? compactT3McpToolOutput(toolName, exit.value, payload))
                     : { isError: true };
                 if (output === undefined) return;
                 yield* mcpSessions.value.recordToolResult(
@@ -1469,14 +1514,38 @@ const withClientInput = Effect.fn("McpHttpServer.withClientInput")(function* <A,
       return server.addTool({
         ...options,
         handle: Effect.fnUntraced(function* (payload) {
+          const replay: AgentRequests.ReplayInfo = {};
           const request = yield* Ref.make<McpSchema.InputRequired | undefined>(undefined);
           const exit = yield* options
             .handle(payload)
             .pipe(
+              Effect.provideService(AgentRequests.Replay, replay),
               Effect.provideService(McpClientInput.McpClientInput, { request, sessions }),
               Effect.exit,
             );
-          return (yield* Ref.get(request)) ?? (yield* exit);
+          const result = (yield* Ref.get(request)) ?? (yield* exit);
+          if (!replay.note || !isCallToolResult(result)) return result;
+          if (replay.onlyIds) {
+            const structuredContent = {
+              replay: replay.note + " Current details are unavailable.",
+              ...replay.ids,
+            };
+            return new McpSchema.CallToolResult({
+              isError: false,
+              structuredContent,
+              content: [{ type: "text", text: encodeJsonText(structuredContent) }],
+            });
+          }
+          if (result.isError) return result;
+          const structuredContent = {
+            replay: replay.note,
+            ...(Predicate.isObject(result.structuredContent) ? result.structuredContent : {}),
+          };
+          return new McpSchema.CallToolResult({
+            ...result,
+            structuredContent,
+            content: [{ type: "text", text: encodeJsonText(structuredContent) }],
+          });
         }),
       });
     }),
@@ -1505,6 +1574,10 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
               tool: new McpSchema.Tool({
                 ...options.tool,
                 inputSchema: advertisedJsonSchema(tool),
+                outputSchema: AgentRequests.advertisedOutput(
+                  options.tool.name,
+                  options.tool.outputSchema,
+                ),
               }),
             },
       );
@@ -1533,13 +1606,17 @@ const provideRegistrationServices = <Services>() =>
 export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
   toolkit: Toolkit.Toolkit<Tools>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
+  options?: Parameters<typeof McpServer.registerToolkit<Tools>>[1],
 ) =>
   Layer.effectDiscard(
     withToolAnalytics(
       withToolResultCapture(
         withToolSpans(
           withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+            withAdvertisedSchemas(
+              toolkit,
+              McpServer.registerToolkit(decodeAsAdvertised(toolkit), options),
+            ),
           ),
         ),
       ),
@@ -1596,9 +1673,79 @@ export const layerPreviewToolkit = Layer.mergeAll(
 export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
-).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
+).pipe(
+  Layer.provide(OrchestratorMcpService.layer),
+  Layer.provide(ThreadMetadataMcpService.layer),
+  Layer.provide(ThreadCommandExecutor.layer),
+);
 
 export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
+
+// Release-defined names have no static entry in T3_MCP_TOOLS.
+const registerFeatures = (
+  runtime: ToolDispatch | undefined,
+  commits: DomainCommit.DomainCommit["Service"] | undefined,
+  previews: FeaturePreviews.FeaturePreviews["Service"] | undefined,
+  access: Option.Option<PeekabooAccess.PeekabooAccess["Service"]>,
+  served?: () => ToolDispatch["tools"],
+) => {
+  if (!runtime || !FeatureToolkit.servedBindings(runtime, previews).length) return Layer.empty;
+  const { toolkit, handlers, content } = FeatureToolkit.make(
+    runtime,
+    commits,
+    previews,
+    Option.getOrUndefined(access),
+    served,
+  );
+  return toolkitRegistration(toolkit, handlers, { content });
+};
+
+// Standalone toolkit consumers can omit the feature host. The HTTP server requires its live
+// dispatch and commit services so a missing layer cannot silently disable installed tools.
+export const layerFeatureToolkit = Layer.unwrap(
+  Effect.gen(function* () {
+    return registerFeatures(
+      Option.getOrUndefined(yield* Effect.serviceOption(FeatureRuntime.FeatureRuntime)),
+      Option.getOrUndefined(yield* Effect.serviceOption(DomainCommit.DomainCommit)),
+      Option.getOrUndefined(yield* Effect.serviceOption(FeaturePreviews.FeaturePreviews)),
+      yield* Effect.serviceOption(PeekabooAccess.PeekabooAccess),
+    );
+  }),
+);
+export const layerInstalledFeatures = Layer.unwrap(
+  Effect.gen(function* () {
+    const { catalogChanges, tools, invokeTool, invokeCommandTool } =
+      yield* FeatureRuntime.FeatureRuntime;
+    const commits = yield* DomainCommit.DomainCommit;
+    const previews = yield* FeaturePreviews.FeaturePreviews;
+    const access = yield* Effect.serviceOption(PeekabooAccess.PeekabooAccess);
+    const registered = new Set<string>();
+    const registerNew = () => {
+      const added = tools.filter(({ name }) => !registered.has(name));
+      for (const { name } of added) registered.add(name);
+      return registerFeatures(
+        { tools: added, invokeTool, invokeCommandTool },
+        commits,
+        previews,
+        access,
+        () => tools,
+      );
+    };
+    // A plugin that finishes starting later adds its tools to the same server.
+    const layerLate = Layer.effectDiscard(
+      catalogChanges.pipe(
+        Stream.runForEach(() =>
+          tools.every(({ name }) => registered.has(name))
+            ? Effect.void
+            : Layer.build(registerNew()).pipe(Effect.asVoid),
+        ),
+        Effect.forkScoped,
+      ),
+    );
+    return registerNew().pipe(Layer.merge(layerLate));
+  }),
+);
+
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
@@ -1736,8 +1883,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
-/** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
-export const layerTools = Layer.mergeAll(
+const layerBuiltinTools = Layer.mergeAll(
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
@@ -1760,6 +1906,9 @@ export const layerTools = Layer.mergeAll(
   layerHtmlToolkit,
   layerMessageToolkit,
 );
+
+/** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
+export const layerTools = Layer.merge(layerBuiltinTools, layerFeatureToolkit);
 
 const enabledWhenFallbackClient = {
   protocolVersion: "2025-06-18",
@@ -2046,7 +2195,10 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
-    Layer.provide(ToolFailures.layer),
-  ),
+  Layer.mergeAll(
+    layerBuiltinTools,
+    layerInstalledFeatures,
+    layerToolSearch,
+    layerMilestoneEvents,
+  ).pipe(Layer.provide(ToolFailures.layer), Layer.provide(AgentRequests.layer)),
 );

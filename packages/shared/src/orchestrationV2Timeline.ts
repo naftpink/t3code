@@ -1,10 +1,42 @@
 import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
   OrchestrationV2RunAttempt,
   OrchestrationV2TurnItem,
   OrchestrationV2UserMessageInputIntent,
 } from "@t3tools/contracts";
+
+// Persisted titles also identify delivery warnings from older servers in the timeline.
+export const UNCONFIRMED_DELIVERY_TITLES = {
+  steer: "Steer delivery not confirmed",
+  message: "Message delivery not confirmed",
+} as const;
+
+// Local ordinals do not order inherited rows. Insert retained cards without reordering
+// the selected window or changing the cursors that describe its history and prompt gap.
+export function includeRetainedHistoryRows(
+  retainedRows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  visible: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+): ReadonlyArray<OrchestrationV2ProjectedTurnItem> {
+  if (retainedRows.length === 0) return visible;
+  const retained = new Set(
+    visible.filter((row) => row.visibility === "local").map((row) => row.sourceItemId),
+  );
+  const missing = retainedRows.filter((row) => !retained.has(row.sourceItemId));
+  const rows: OrchestrationV2ProjectedTurnItem[] = [];
+  let next = 0;
+  for (const row of visible) {
+    if (row.visibility === "local") {
+      while (next < missing.length && missing[next]!.item.ordinal < row.item.ordinal) {
+        rows.push(missing[next++]!);
+      }
+    }
+    rows.push(row);
+  }
+  return rows.concat(missing.slice(next));
+}
 
 export function withPreviousProviderTurnUsage(
   turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
@@ -22,12 +54,13 @@ export function withPreviousProviderTurnUsage(
   return tokenUsage === undefined ? next : { ...next, tokenUsage };
 }
 
-type TimelineRun = Pick<OrchestrationV2Run, "id" | "status"> &
+type TimelineRun = Pick<OrchestrationV2Run, "id" | "status" | "userMessageId"> &
   Partial<Pick<OrchestrationV2Run, "startedAt">>;
 type TimelineRunAttempt = Pick<OrchestrationV2RunAttempt, "runId" | "rootNodeId" | "status">;
 type TimelineTurnItem = Pick<OrchestrationV2TurnItem, "type" | "runId" | "nodeId"> & {
   readonly status?: OrchestrationV2TurnItem["status"];
   readonly inputIntent?: OrchestrationV2UserMessageInputIntent;
+  readonly messageId?: OrchestrationV2ConversationMessage["id"];
 };
 
 function isOrchestrationV2SupersededInterrupt(input: {
@@ -60,9 +93,23 @@ function isOrchestrationV2SupersededInterrupt(input: {
   return !hasMatchingRequest;
 }
 
-// A run that started received its queued input, even if recovery cancelled it later.
-function isHeldRun(run: TimelineRun): boolean {
-  return run.status === "queued" || (run.status === "cancelled" && run.startedAt == null);
+/**
+ * Whether a queued message never reached an agent: it still waits, or was deleted before its run
+ * started. A run waits again when the server stops before it sends a message that restarted the
+ * turn. Only a turn already in progress can be restarted, so any earlier message was delivered.
+ * ProjectionStore and ThreadSearch repeat this rule in SQL.
+ */
+export function isUndeliveredQueuedMessage(
+  item: TimelineTurnItem,
+  run: Omit<TimelineRun, "id"> | undefined,
+): boolean {
+  return (
+    item.type === "user_message" &&
+    item.inputIntent === "queued_turn" &&
+    run !== undefined &&
+    (run.status === "queued" || (run.status === "cancelled" && run.startedAt == null)) &&
+    (item.messageId === undefined || item.messageId === run.userMessageId)
+  );
 }
 
 export function isOrchestrationV2TurnItemVisible(input: {
@@ -78,14 +125,7 @@ export function isOrchestrationV2TurnItemVisible(input: {
 
   // A steer can return to the queue before delivery. Keep its retained item out
   // of conversation history until its run starts; cancelled undelivered inputs stay hidden.
-  if (
-    item.type === "user_message" &&
-    item.inputIntent === "queued_turn" &&
-    run !== undefined &&
-    isHeldRun(run)
-  ) {
-    return false;
-  }
+  if (isUndeliveredQueuedMessage(item, run)) return false;
 
   return !isOrchestrationV2SupersededInterrupt({
     item,
@@ -99,10 +139,10 @@ export function createOrchestrationV2TurnItemVisibility(input: {
   readonly attempts: ReadonlyArray<TimelineRunAttempt>;
   readonly items: ReadonlyArray<TimelineTurnItem>;
 }): (item: TimelineTurnItem) => boolean {
-  const statuses = new Map<TimelineRun["id"], TimelineRun["status"]>();
+  const hidingRuns = new Map<TimelineRun["id"], TimelineRun>();
   for (const run of input.runs) {
-    if (run.status === "rolled_back" || isHeldRun(run)) statuses.set(run.id, run.status);
-    else statuses.delete(run.id);
+    if (["rolled_back", "queued", "cancelled"].includes(run.status)) hidingRuns.set(run.id, run);
+    else hidingRuns.delete(run.id);
   }
   const supersededRoots = new Map<
     TimelineRunAttempt["runId"],
@@ -114,7 +154,7 @@ export function createOrchestrationV2TurnItemVisibility(input: {
     if (roots === undefined) supersededRoots.set(attempt.runId, (roots = new Set()));
     roots.add(attempt.rootNodeId);
   }
-  if (statuses.size === 0 && supersededRoots.size === 0) return () => true;
+  if (hidingRuns.size === 0 && supersededRoots.size === 0) return () => true;
   const interruptRuns = new Set<TimelineTurnItem["runId"]>();
   if (supersededRoots.size > 0) {
     for (const item of input.items) {
@@ -124,14 +164,8 @@ export function createOrchestrationV2TurnItemVisibility(input: {
     }
   }
   return (item) => {
-    const status = item.runId === null ? undefined : statuses.get(item.runId);
-    if (status === "rolled_back") return false;
-    if (
-      (status === "queued" || status === "cancelled") &&
-      item.type === "user_message" &&
-      item.inputIntent === "queued_turn"
-    )
-      return false;
+    const run = item.runId === null ? undefined : hidingRuns.get(item.runId);
+    if (run?.status === "rolled_back" || isUndeliveredQueuedMessage(item, run)) return false;
     return !(
       item.type === "run_interrupt_result" &&
       item.runId !== null &&

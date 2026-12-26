@@ -1,3 +1,5 @@
+import { PluginPreviewScreen } from "../previews/PluginPreviewScreen.tsx";
+import { usePluginPreviewSessionCount } from "../../state/pluginPreviews.ts";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -27,10 +29,9 @@ import {
   deriveProviderSubagentStatus,
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
-  deriveThreadRuntime,
+  deriveThreadStopTarget,
   deriveThreadStructureRuntime,
   formatModelSelectionEffort,
-  threadRuntimeHasInterruptibleRun,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
@@ -143,6 +144,7 @@ import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
+import { ThreadPolicyRecoveryNotice } from "./ThreadPolicyRecoveryNotice.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
@@ -396,6 +398,7 @@ type ThreadInspectorMode =
   | "agents"
   | "browser"
   | "device"
+  | "plugin-preview"
   | "preview";
 
 export type ThreadInspectorPreviewProps = DetailRoutes["Thread"] & {
@@ -467,12 +470,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const runControls = useThreadRunControls(threadRef);
   const guestShare = useThreadGuestShare(threadRef);
 
-  // This screen shows one thread of one environment for its lifetime, so the run names the target.
-  const confirmedStopRunIds = useRef(new Set<RunId>());
+  const confirmedStopKeys = useRef(new Set<string>());
   const stop = async () => {
-    const runId = runControls.interruptibleRunId;
-    if (runId === null) return;
-    if (!confirmedStopRunIds.current.has(runId)) {
+    const target = runControls.stopTarget;
+    if (target === null) return;
+    if (!confirmedStopKeys.current.has(target.key)) {
       const confirmed = await confirm({
         title: m(msg("Stop agent?")),
         message: m(msg`Stop ${{ label: shell?.title ?? params.title }}?`),
@@ -480,13 +482,17 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         destructive: true,
       });
       if (!confirmed) return;
-      // The run can end, or another start, while the alert is up.
-      const current = appAtomRegistry.get(environmentThreadDetails.threadAtom(threadRef));
-      const runtime = current === null ? null : deriveThreadRuntime(current.projection);
-      if (!threadRuntimeHasInterruptibleRun(runtime) || runtime?.activeRunId !== runId) return;
-      confirmedStopRunIds.current.add(runId);
     }
-    void stopThread(threadRef, runId);
+    const current = appAtomRegistry.get(environmentThreadDetails.threadAtom(threadRef));
+    const runtime = current === null ? null : deriveThreadStructureRuntime(current.projection);
+    if (
+      deriveThreadStopTarget(runtime)?.key !== target.key ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    ) {
+      return;
+    }
+    confirmedStopKeys.current.add(target.key);
+    void stopThread(threadRef, target.runId);
   };
   const missingWorkspace = useMissingWorkspace(shell);
   const resume = async () => {
@@ -822,6 +828,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     threadId,
     enabled: deviceSupportEnabled,
   });
+  const pluginPreviewCount = usePluginPreviewSessionCount(environmentId, threadId);
+  const openPluginPreview = () => {
+    if (canUseInspectorColumn) toggleInspectorMode("plugin-preview");
+    else navigation.push("ThreadPluginPreview", { environmentId, threadId });
+  };
   const openBrowserPreviewScreen = useOpenBrowserPreview(environmentId, threadId);
   const openBrowserPreview = () => {
     if (canUseInspectorColumn) toggleInspectorMode("browser");
@@ -955,6 +966,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                 }}
               />
             ),
+          },
+          {
+            key: "plugin-preview",
+            title: m(msg({ context: "screen title" })`Preview sessions`),
+            render: () => <PluginPreviewScreen inspector={{ environmentId, threadId }} />,
           },
           {
             key: "device",
@@ -1104,6 +1120,15 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           },
         ]
       : []),
+    ...(pluginPreviewCount > 0 && inspectorPreview === undefined
+      ? [
+          {
+            id: "plugin-preview",
+            title: m(msg({ context: "screen title" })`Preview sessions`),
+            systemImage: "rectangle.on.rectangle",
+          },
+        ]
+      : []),
     ...(browserTabCount > 0 && inspectorPreview === undefined
       ? [
           {
@@ -1245,6 +1270,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             environmentId={environmentId}
           />
         ) : null}
+        {projectId === null ? null : (
+          <ThreadPolicyRecoveryNotice threadRef={threadRef} projectId={projectId} />
+        )}
         <ChildThreadApprovals threadRef={threadRef} />
         {guestShare !== null ? (
           <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
@@ -1291,6 +1319,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       hideAccessory,
       missingWorkspace,
       openThreadReview,
+      projectId,
       runControls.queuedCount,
       shell,
       sideChatsShown,
@@ -1349,6 +1378,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                       showThreadHostPressureNote(hostPressure);
                     } else if (id === "devices") {
                       openDevicePreview();
+                    } else if (id === "plugin-preview") {
+                      openPluginPreview();
                     } else if (id === "browser") {
                       openBrowserPreview();
                     } else if (id === "git") {
@@ -1403,6 +1434,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             }}
           >
             <ThreadHandoffCard thread={shell} />
+            {projectId === null ? null : (
+              <ThreadPolicyRecoveryNotice threadRef={threadRef} projectId={projectId} />
+            )}
             <ChildThreadApprovals threadRef={threadRef} />
             <ProviderSubagentBar
               provider={providerSubagentProvider}

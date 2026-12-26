@@ -1,7 +1,7 @@
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, it } from "effect-rstest";
 import {
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
   DEFAULT_TERMINAL_ID,
@@ -17,6 +17,7 @@ import {
   type TerminalOpenInput,
   ProviderDriverKind,
   ProviderInstanceId,
+  withProviderPreparationSelection,
   retainedTerminalHistory,
   SecretProviderId,
   terminalSequenceEnd,
@@ -45,7 +46,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
-import { expect } from "vite-plus/test";
+import { expect } from "@rstest/core";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -2356,6 +2357,39 @@ it.layer(
       expect(snapshot).not.toHaveProperty("env");
       expect(snapshot).not.toHaveProperty("providerInstanceId");
     }),
+  );
+
+  it.effect("refuses an interactive terminal for an account with a preparation selection", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const instanceId = ProviderInstanceId.make("codex_prepared");
+      const direct = {
+        driver: ProviderDriverKind.make("codex"),
+        config: { homePath: path.resolve("direct-codex-home") },
+      };
+      yield* serverSettings.updateProviderInstance({
+        operation: "upsert",
+        instanceId,
+        instance: withProviderPreparationSelection(direct, "example/preparation#office"),
+      });
+      const resolve = () =>
+        TerminalManager.resolveProviderInstanceTerminalEnvironment({
+          deriveProviderInstanceConfigMap,
+          serverSettings,
+          path,
+          rawProviderInstanceId: instanceId,
+          env: undefined,
+        });
+      const unavailable = yield* Effect.flip(resolve());
+      expect(unavailable._tag).toBe("TerminalProviderEnvironmentError");
+      yield* serverSettings.updateProviderInstance({
+        operation: "upsert",
+        instanceId,
+        instance: direct,
+      });
+      expect((yield* resolve()).env.CODEX_HOME).toBe(path.resolve("direct-codex-home"));
+    }).pipe(Effect.provide(ServerSettings.layerTest())),
   );
 
   it.effect("keeps an inherited value out of a provider secret that did not resolve", () =>

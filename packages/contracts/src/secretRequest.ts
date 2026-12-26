@@ -1,7 +1,47 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import { McpServerName } from "./agentTools.ts";
+import {
+  ProjectId,
+  ScheduledTaskId,
+  ThreadId,
+  TrimmedNonEmptyString,
+  TurnItemId,
+} from "./baseSchemas.ts";
+import { BrowserCredentialBinding } from "./browserCredential.ts";
 import { SecretReference } from "./secretReference.ts";
+
+/**
+ * Where a consumed secret is written. The approval is bound to exactly one of these at
+ * consumption, and the sink is handed it, so an approved read cannot be redirected.
+ */
+export const SecretDestination = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("mcp-server"),
+    /** Null for the environment's own server; otherwise the project's override. */
+    projectId: Schema.NullOr(ProjectId),
+    name: McpServerName,
+    /** The URL, or the command with its arguments, that receives the value. */
+    target: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("scheduled-task"),
+    projectId: ProjectId,
+    taskId: ScheduledTaskId,
+  }),
+  /** A `file` request: the value goes to the owner-only file this card promised the agent. */
+  Schema.Struct({
+    kind: Schema.Literal("secret-file"),
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+  }),
+  /** The one input the browser host captured; the card shows the user this same binding. */
+  Schema.Struct({
+    kind: Schema.Literal("browser-field"),
+    binding: BrowserCredentialBinding,
+  }),
+]);
+export type SecretDestination = typeof SecretDestination.Type;
 
 /** The http(s) page a secret card may open, or null for anything else. */
 export function secretRequestPageUrl(value: string): URL | null {
@@ -26,7 +66,7 @@ export const SecretRequestAnswerInput = Schema.Struct({
       values: Schema.Record(Schema.String, TrimmedNonEmptyString),
     }),
     Schema.Struct({ type: Schema.Literal("decline") }),
-    /** Read once through a configured secret provider; only servers advertising `secretRequestReferences` accept it. */
+    /** Approve one live use through a configured provider; the host reads at consumption. */
     Schema.Struct({ type: Schema.Literal("reference"), reference: SecretReference }),
   ]),
 });
@@ -40,6 +80,8 @@ export const SECRET_REQUEST_UNSAVED_NOTE = {
     "The card closed with the run. Ask again with a new clientRequestId only if the secret is still needed.",
   timed_out:
     "No answer in time. Don't ask in chat; ask again with a new clientRequestId only if it is still needed.",
+  browser_field_ended:
+    "The page or browser control changed, or the capture expired. If the secret is still needed, capture the field again and ask with a new clientRequestId.",
 } as const;
 
 const SECRET_REQUEST_FAILURE_MESSAGES = {
@@ -48,6 +90,8 @@ const SECRET_REQUEST_FAILURE_MESSAGES = {
   already_answered: "This secret request was already answered.",
   fields_mismatch: "This request asks for different values. Update the app and try again.",
   agent_stopped: "The agent that asked has stopped, so this secret can't be used.",
+  browser_field_ended:
+    "The page changed or time ran out, so nothing was filled. The agent can ask again.",
   store_failed: "Could not store the secret.",
   reference_unreadable: "Could not read the secret from the secret provider.",
   record_failed: "Saved the secret, but could not update the request.",

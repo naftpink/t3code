@@ -66,6 +66,25 @@ class ScanWorkflowsTests(unittest.TestCase):
                   - uses: reactivecircus/android-emulator-runner@v2
         """), [])
 
+    def test_macbook_requires_the_owner_and_same_repository_code(self):
+        selector = "${{ " + labels.OWNER_MAC + " }}"
+        self.assertEqual(self.scan("build.yml", f"runs-on: {selector}\n"), [])
+        for runner in (
+            "macbook-pro",
+            "[MacBook-Pro]",
+            selector.replace("github.repository == 'ScriptedAlchemy/t3code'", "true"),
+            selector.replace("github.actor_id == github.repository_owner_id", "true"),
+            selector.replace("github.event.pull_request.user.id == github.repository_owner_id", "true"),
+            selector.replace("github.event.pull_request.head.repo.full_name == github.repository", "true"),
+            selector.replace("workflow_dispatch", "pull_request_target"),
+            selector + " || 'macbook-pro'",
+            "${{ github.actor_id == github.repository_owner_id && 'macbook-pro' || 'macos-latest' }}",
+        ):
+            with self.subTest(runner=runner):
+                problems = self.scan("build.yml", f"runs-on: {runner}\n")
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("references private runner", problems[0])
+
     def test_ignores_trailing_comments(self):
         self.assertEqual(self.scan("build.yml", "runs-on: ubuntu-24.04 # not self-hosted\n"), [])
 

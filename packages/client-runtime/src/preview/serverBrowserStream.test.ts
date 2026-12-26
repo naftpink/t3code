@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, rs } from "@rstest/core";
 
 import { PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE } from "@t3tools/contracts";
 
@@ -44,17 +44,19 @@ const target = {
 };
 
 describe("preview stream control", () => {
-  beforeEach(() => vi.stubGlobal("WebSocket", FakeSocket));
-  afterEach(() => vi.unstubAllGlobals());
+  beforeEach(() => rs.stubGlobal("WebSocket", FakeSocket));
+  afterEach(() => {
+    rs.unstubAllGlobals();
+  });
   const connect = () => {
-    const onFrame = vi.fn();
-    const onControl = vi.fn();
+    const onFrame = rs.fn();
+    const onControl = rs.fn();
     const client = createPreviewStreamClient(target, {
       onFrame,
       onControl,
-      onViewport: vi.fn(),
-      onConnectedChange: vi.fn(),
-      onUnauthorized: vi.fn(),
+      onViewport: rs.fn(),
+      onConnectedChange: rs.fn(),
+      onUnauthorized: rs.fn(),
     });
     return { client, socket: FakeSocket.current, onFrame, onControl };
   };
@@ -66,17 +68,17 @@ describe("preview stream control", () => {
   };
 
   it("pauses and resumes frame streaming regardless of control and syncs pause across open/reconnect", () => {
-    vi.useFakeTimers();
+    rs.useFakeTimers();
     try {
-      const onFrame = vi.fn();
+      const onFrame = rs.fn();
       const client = createPreviewStreamClient(
         { ...target, paused: true },
         {
           onFrame,
-          onControl: vi.fn(),
-          onViewport: vi.fn(),
-          onConnectedChange: vi.fn(),
-          onUnauthorized: vi.fn(),
+          onControl: rs.fn(),
+          onViewport: rs.fn(),
+          onConnectedChange: rs.fn(),
+          onUnauthorized: rs.fn(),
         },
       );
       const firstSocket = FakeSocket.current;
@@ -100,17 +102,17 @@ describe("preview stream control", () => {
 
       // Reconnecting while paused includes paused=true on the new WebSocket URL.
       firstSocket.dispatchEvent(Object.assign(new Event("close"), { code: 1012 }));
-      vi.advanceTimersByTime(500);
+      rs.advanceTimersByTime(500);
       expect(FakeSocket.current).not.toBe(firstSocket);
       expect(new URL(FakeSocket.current.url).searchParams.get("paused")).toBe("true");
       client.stop();
     } finally {
-      vi.useRealTimers();
+      rs.useRealTimers();
     }
   });
 
   it("changes the frame cap in place only on a server that supports it", () => {
-    vi.useFakeTimers();
+    rs.useFakeTimers();
     try {
       const { client, socket } = connect();
       socket.control(agent);
@@ -125,19 +127,19 @@ describe("preview stream control", () => {
       expect(socket.sent).toHaveLength(1);
 
       socket.dispatchEvent(Object.assign(new Event("close"), { code: 1012 }));
-      vi.advanceTimersByTime(500);
+      rs.advanceTimersByTime(500);
       const params = new URL(FakeSocket.current.url).searchParams;
       expect([params.get("maxWidth"), params.get("maxHeight")]).toEqual(["1600", "1200"]);
       // Support is per connection.
       expect(client.setFrameCap(1800, 1300)).toBe(false);
       client.stop();
     } finally {
-      vi.useRealTimers();
+      rs.useRealTimers();
     }
   });
 
   it("paints the latest frame an older server sent while paused on resume, never across reconnects", () => {
-    vi.useFakeTimers();
+    rs.useFakeTimers();
     try {
       const { client, socket, onFrame } = connect();
       const frame = (value: number) => new Uint8Array([value]).buffer;
@@ -159,7 +161,7 @@ describe("preview stream control", () => {
       client.setPaused(true);
       socket.message(frame(3));
       socket.dispatchEvent(Object.assign(new Event("close"), { code: 1012 }));
-      vi.advanceTimersByTime(500);
+      rs.advanceTimersByTime(500);
       client.setPaused(false);
       expect(onFrame).toHaveBeenCalledTimes(2);
 
@@ -169,7 +171,7 @@ describe("preview stream control", () => {
       client.setPaused(false);
       expect(onFrame).toHaveBeenCalledTimes(2);
     } finally {
-      vi.useRealTimers();
+      rs.useRealTimers();
     }
   });
 
@@ -184,6 +186,91 @@ describe("preview stream control", () => {
     expect(client.send({ type: "reload" })).toBe(false);
     expect(socket.sent).toEqual(['{"type":"ack"}']);
     client.stop();
+  });
+
+  it.each([{ type: "navigate", url: "https://example.com/" }, { type: "reload" }] as const)(
+    "sends one $type command after the control acknowledgement",
+    async (input) => {
+      const { client, socket } = connect();
+      try {
+        socket.control(agent);
+        const { signal } = new AbortController();
+        const run = () => client.send(input);
+        const first = client.withControl(signal, run);
+        expect(await client.withControl(signal, run)).toBe(false);
+        expect(socket.sent).toEqual(['{"type":"takeControl"}']);
+
+        const grant = { ...agent, controller: "you", generation: 2 } as const;
+        socket.control(grant);
+        expect(await client.withControl(signal, run)).toBe(false);
+        expect(await first).toBe(true);
+        expect(socket.sent).toEqual(['{"type":"takeControl"}', JSON.stringify(input)]);
+
+        expect(await client.withControl(signal, run)).toBe(true);
+        expect(socket.sent).toEqual([
+          '{"type":"takeControl"}',
+          JSON.stringify(input),
+          JSON.stringify(input),
+        ]);
+      } finally {
+        client.stop();
+      }
+    },
+  );
+
+  it.each([
+    "abort",
+    "abort after grant",
+    "permission loss",
+    "another viewer",
+    "disconnect",
+    "stop",
+    "timeout",
+  ] as const)("discards the pending action on %s", async (ending) => {
+    rs.useFakeTimers();
+    const { client, socket } = connect();
+    try {
+      socket.control(agent);
+      const lifetime = new AbortController();
+      const pending = client.withControl(lifetime.signal, () => client.send({ type: "reload" }));
+      const grant = { ...agent, controller: "you", generation: 2 } as const;
+      switch (ending) {
+        case "abort after grant":
+          socket.control(grant);
+          lifetime.abort();
+          break;
+        case "abort":
+          lifetime.abort();
+          break;
+        case "permission loss":
+          socket.control({ ...agent, canOperate: false });
+          break;
+        case "another viewer":
+          socket.control({ ...grant, controller: "another-viewer" });
+          break;
+        case "disconnect":
+          socket.dispatchEvent(Object.assign(new Event("close"), { code: 1012 }));
+          rs.advanceTimersByTime(500);
+          break;
+        case "stop":
+          client.stop();
+          break;
+        case "timeout":
+          rs.advanceTimersToNextTimer();
+          break;
+      }
+      expect(await pending).toBe(false);
+      socket.control(grant);
+      expect(socket.sent).toEqual(['{"type":"takeControl"}']);
+      if (ending === "disconnect") {
+        expect(FakeSocket.current).not.toBe(socket);
+        FakeSocket.current.control(grant);
+        expect(FakeSocket.current.sent).toEqual([]);
+      }
+    } finally {
+      client.stop();
+      rs.useRealTimers();
+    }
   });
 
   it("revokes input immediately on release and exposes pending dialog state", () => {
@@ -205,19 +292,21 @@ describe("preview stream control", () => {
 });
 
 describe("preview stream downloads", () => {
-  beforeEach(() => vi.stubGlobal("WebSocket", FakeSocket));
-  afterEach(() => vi.unstubAllGlobals());
+  beforeEach(() => rs.stubGlobal("WebSocket", FakeSocket));
+  afterEach(() => {
+    rs.unstubAllGlobals();
+  });
 
   it("reports why the server's browser cannot start and does not reconnect", () => {
-    vi.useFakeTimers();
+    rs.useFakeTimers();
     try {
-      const onUnavailable = vi.fn();
-      const onUnauthorized = vi.fn();
+      const onUnavailable = rs.fn();
+      const onUnauthorized = rs.fn();
       createPreviewStreamClient(target, {
-        onFrame: vi.fn(),
-        onControl: vi.fn(),
-        onViewport: vi.fn(),
-        onConnectedChange: vi.fn(),
+        onFrame: rs.fn(),
+        onControl: rs.fn(),
+        onViewport: rs.fn(),
+        onConnectedChange: rs.fn(),
         onUnauthorized,
         onUnavailable,
       });
@@ -230,28 +319,28 @@ describe("preview stream downloads", () => {
           reason: "truncated",
         }),
       );
-      vi.advanceTimersByTime(10_000);
+      rs.advanceTimersByTime(10_000);
       expect(onUnavailable).toHaveBeenCalledWith(reason);
       expect(onUnauthorized).not.toHaveBeenCalled();
       expect(FakeSocket.current).toBe(socket);
     } finally {
-      vi.useRealTimers();
+      rs.useRealTimers();
     }
   });
 
   it("offers a download at a URL carrying the stream's ticket", () => {
-    const onDownload = vi.fn();
+    const onDownload = rs.fn();
     createPreviewStreamClient(
       {
         ...target,
         access: { ...target.access, query: { wsTicket: "ticket" }, credentials: false },
       },
       {
-        onFrame: vi.fn(),
+        onFrame: rs.fn(),
         onDownload,
-        onViewport: vi.fn(),
-        onConnectedChange: vi.fn(),
-        onUnauthorized: vi.fn(),
+        onViewport: rs.fn(),
+        onConnectedChange: rs.fn(),
+        onUnauthorized: rs.fn(),
       },
     );
     FakeSocket.current.message(

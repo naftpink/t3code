@@ -1,8 +1,17 @@
+import type {
+  ProviderPreparationDeclaration,
+  ProviderPreparationPatch,
+} from "@t3tools/plugin-api/provider-preparation";
+import {
+  createPreparedProviderInputs,
+  withProviderPreparations,
+} from "../plugins/providerPreparation.ts";
+import * as Stream from "effect/Stream";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "effect-rstest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -14,12 +23,15 @@ import {
   type ProviderInstanceConfigMap,
   type ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
+  withProviderPreparationSelection,
   SecretProviderId,
   SettingsSecretValue,
   type SecretReference,
 } from "@t3tools/contracts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
+import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -36,6 +48,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
@@ -96,7 +110,6 @@ const layerBackgroundPolicyAlwaysRun = Layer.succeed(
 );
 
 const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
-  useCliProxy: false,
   enabled: false,
   binaryPath: "codex",
   homePath: "",
@@ -107,7 +120,6 @@ const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
 });
 
 const makeClaudeConfig = (overrides: Partial<ClaudeSettings>): ClaudeSettings => ({
-  useCliProxy: false,
   enabled: false,
   binaryPath: "claude",
   homePath: "",
@@ -217,6 +229,341 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     Layer.provide(SqlitePersistence.layerMemory),
     Layer.provideMerge(PortScanner.layerTest),
     Layer.provideMerge(layerBase),
+  );
+
+  it.effect("refreshes the prepared catalog in open sessions on just one account", () =>
+    Effect.gen(function* () {
+      const id = ProviderInstanceId.make("codex_route");
+      const otherId = ProviderInstanceId.make("codex_other");
+      const selectedRoute = "example/preparation#office";
+      const declaration = {
+        localId: "route",
+        version: "1",
+        optIn: true,
+        presets: true,
+        order: 0,
+        driverKinds: [CodexDriver.driverKind],
+        configFields: ["launchArgs", "customModels"],
+        environmentNames: ["VISIBLE"],
+      } as const satisfies ProviderPreparationDeclaration;
+      const env = [
+        { name: "VISIBLE", value: "public", sensitive: false },
+        { name: "UNRELATED_SECRET", value: "synthetic-secret", sensitive: true },
+      ];
+      const configured: ProviderInstanceConfig = {
+        driver: CodexDriver.driverKind,
+        config: { customModels: ["saved"], launchArgs: "--saved" },
+        environment: env,
+      };
+      const selected = withProviderPreparationSelection(configured, selectedRoute);
+      const inputs = createPreparedProviderInputs();
+      const created: Parameters<typeof CodexDriver.create>[0][] = [];
+      const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
+      const models = [
+        {
+          slug: "vendor/model",
+          name: "Friendly Name",
+          aliases: ["alias"],
+          isCustom: false,
+          capabilities: { optionDescriptors: [] },
+        },
+        { slug: "traex/gpt-6.2-sol", name: "Driver Sol", isCustom: false, capabilities: null },
+        { slug: "direct", name: "Direct", isCustom: false, capabilities: null },
+      ];
+      const underlying = {
+        ...CodexDriver,
+        create: (input: Parameters<typeof CodexDriver.create>[0]) =>
+          Effect.sync(() => {
+            created.push(input);
+            const snapshot = {
+              models,
+              instanceId: input.instanceId,
+              driver: CodexDriver.driverKind,
+            };
+            return {
+              instanceId: input.instanceId,
+              enabled: input.enabled,
+              continuationIdentity: {
+                driverKind: CodexDriver.driverKind,
+                continuationKey: "direct",
+              },
+              orchestrationAdapter: McpToolkitSupport.makeScriptedProviderAdapter({
+                instanceId: input.instanceId,
+                driver: CodexDriver.driverKind,
+                model: "Other/Model",
+                cwd: "/workspace",
+                capabilities: CodexProviderCapabilities,
+                turns,
+              }),
+              snapshot: {
+                getSnapshot: Effect.succeed(snapshot),
+                refresh: Effect.succeed(snapshot),
+                streamChanges: Stream.make(snapshot),
+              },
+              snapshotForCwd: () => Effect.succeed({ ...snapshot, workspaceModels: models }),
+            } as unknown as ProviderInstance;
+          }),
+      };
+      let preparations = 0;
+      let disposed = 0;
+      let credential = "fixture-key";
+      let offline = false;
+      const ids = ["vendor/model", "Other/Model", "traex/gpt-6.2-sol", "gpt-6.2-sol"] as const;
+      let catalog: NonNullable<ProviderPreparationPatch["catalog"]> = {
+        endpoint: 2,
+        models: ids,
+        displayNames: [
+          ["traex/gpt-6.2-sol", "GPT 6.2 Sol · TraeX · 1M"],
+          ["direct", "Not on endpoint"],
+        ],
+      };
+      const driver = withProviderPreparations(
+        underlying,
+        [
+          {
+            pluginId: "example/preparation",
+            releaseId: "fixture",
+            hostApiVersion: "1",
+            declaration,
+            presets: [{ id: "office" }],
+            implementation: {
+              declaration,
+              prepare: (request) =>
+                Effect.gen(function* () {
+                  preparations++;
+                  expect(request.presetId).toBe("office");
+                  expect(request.environment).toEqual([{ name: "VISIBLE", value: "public" }]);
+                  expect(request.config).toEqual(configured.config);
+                  yield* Effect.addFinalizer(() =>
+                    Effect.sync(() => {
+                      disposed++;
+                    }),
+                  );
+                  if (offline) return yield* Effect.fail("private transport detail");
+                  return {
+                    config: { customModels: catalog.models },
+                    environment: [{ name: "VISIBLE", value: credential, sensitive: true }],
+                    continuationKey: "fixture",
+                    catalog,
+                  };
+                }),
+            },
+          },
+        ],
+        inputs,
+      );
+      let native: ModelCatalog.ProviderCatalog | undefined;
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [driver],
+        configMap: { [id]: selected, [otherId]: configured },
+      }).pipe(
+        Effect.provideService(ModelCatalog.ModelCatalog, {
+          ...(yield* ModelCatalog.ModelCatalog),
+          current: () => Effect.sync(() => native),
+        }),
+      );
+      const prepared = (yield* registry.getInstance(id))!;
+      const direct = (yield* registry.getInstance(otherId))!;
+      const snapshot = yield* prepared.snapshot.getSnapshot;
+      expect(snapshot.preparationCatalog).toEqual({
+        selection: selectedRoute,
+        endpoint: 2,
+        modelCount: 4,
+      });
+      expect(snapshot.models).toEqual([
+        {
+          slug: "vendor/model",
+          name: "Friendly Name",
+          isCustom: false,
+          capabilities: models[0]?.capabilities,
+        },
+        { slug: "Other/Model", name: "Other/Model", isCustom: false, capabilities: null },
+        {
+          slug: "traex/gpt-6.2-sol",
+          name: "GPT 6.2 Sol · TraeX · 1M",
+          isCustom: false,
+          capabilities: null,
+        },
+        { slug: "gpt-6.2-sol", name: "GPT-6.2-Sol", isCustom: false, capabilities: null },
+      ]);
+      expect((yield* prepared.snapshotForCwd!("/workspace")).workspaceModels).toEqual(
+        snapshot.models,
+      );
+      const entry = { name: "Native", capabilities: null, adapter: {}, profileAdapter: {} };
+      native = {
+        defaultChatModel: "direct",
+        models: [
+          { ...entry, slug: "vendor/model", status: "legacy" },
+          { ...entry, slug: "direct", status: "current" },
+          { ...entry, slug: "Other/Model", status: "current" },
+        ],
+      };
+      const reordered = [snapshot.models[1], snapshot.models[0], ...snapshot.models.slice(2)];
+      expect((yield* prepared.snapshot.refresh).models).toEqual(reordered);
+      expect((yield* prepared.snapshotForCwd!("/workspace")).workspaceModels).toEqual(reordered);
+      expect(created[0]?.preparedModelIds).toEqual(ids);
+      expect((yield* direct.snapshot.getSnapshot).models).toEqual(models);
+      expect(prepared.continuationIdentity.continuationKey).not.toBe(
+        direct.continuationIdentity.continuationKey,
+      );
+      expect(created[0]?.config.customModels).toEqual([]);
+      expect(created[0]?.environment).toEqual([
+        env[1],
+        { name: "VISIBLE", value: "fixture-key", sensitive: true },
+      ]);
+      expect(created[1]?.config.customModels).toEqual(["saved"]);
+      expect(inputs.get(driver.driverKind, id, selected)?.input).toMatchObject({
+        preparedModelIds: ids,
+      });
+      expect(inputs.get(driver.driverKind, id, configured)).toBeUndefined();
+
+      const open = (model: string) => AdapterHarness.open(prepared.orchestrationAdapter, { model });
+      const session = yield* open("Other/Model");
+      const thread = yield* session.ensureThread();
+      yield* thread.startTurn("already running");
+      const added = "Local/Flash-1214";
+      const updated = {
+        endpoint: 2,
+        models: [added, "vendor/model", "traex/gpt-6.2-sol", added],
+        displayNames: [[added, "Local Flash"]],
+      } as const;
+      catalog = updated;
+      expect((yield* prepared.snapshot.refresh).models).toEqual(reordered);
+      expect(preparations).toBe(1);
+      expect((yield* Effect.flip(open(added)))._tag).toBe("ProviderAdapterProtocolError");
+      yield* prepared.refreshModels!();
+      const refreshed = yield* prepared.snapshot.getSnapshot;
+      expect(refreshed.preparationCatalog).toEqual({
+        ...snapshot.preparationCatalog,
+        modelCount: 3,
+      });
+      expect(refreshed.continuation).toEqual(snapshot.continuation);
+      expect(refreshed.models.map(({ slug, name }) => [slug, name])).toEqual([
+        ["vendor/model", "Friendly Name"],
+        [added, "Local Flash"],
+        ["traex/gpt-6.2-sol", "Driver Sol"],
+      ]);
+      expect((yield* prepared.snapshotForCwd!("/workspace")).workspaceModels).toEqual(
+        refreshed.models,
+      );
+      expect(yield* Stream.runCollect(prepared.snapshot.streamChanges)).toEqual([refreshed]);
+      expect(created[0]?.preparedModelIds).toEqual([added, "vendor/model", "traex/gpt-6.2-sol"]);
+      expect(yield* registry.getInstance(id)).toBe(prepared);
+      expect(disposed).toBe(1);
+      yield* open(added);
+      for (const model of ["Other/Model", added.toLowerCase(), "Local Flash", "alias"]) {
+        expect((yield* Effect.flip(open(model)))._tag).toBe("ProviderAdapterProtocolError");
+        const start = thread.startTurn("invalid", { modelSelection: { instanceId: id, model } });
+        expect((yield* Effect.flip(start))._tag).toBe("ProviderAdapterProtocolError");
+      }
+      catalog = { ...updated, endpoint: 1, models: ["wrong-route"] };
+      yield* Effect.flip(prepared.refreshModels!());
+      catalog = { ...updated, models: ["wrong-account"] };
+      credential = "different-key";
+      yield* Effect.flip(prepared.refreshModels!());
+      offline = true;
+      const failure = yield* Effect.flip(prepared.refreshModels!());
+      expect(failure.detail).not.toContain("private transport detail");
+      expect((yield* prepared.snapshot.refresh).models).toEqual(refreshed.models);
+      yield* thread.startTurn("next", { modelSelection: { instanceId: id, model: added } });
+      expect(turns.map(({ turn }) => turn.modelSelection.model)).toEqual(["Other/Model", added]);
+      expect(direct.refreshModels).toBeUndefined();
+      expect(created).toHaveLength(2);
+      offline = false;
+      credential = "fixture-key";
+
+      const removed = withProviderPreparationSelection(configured, "example/preparation#removed");
+      yield* mutator.reconcile({ [id]: removed, [otherId]: configured });
+      expect(yield* registry.getInstance(id)).toBeUndefined();
+      expect((yield* registry.listUnavailable)[0]?.unavailableReason).toContain("unavailable");
+      expect(inputs.get(driver.driverKind, id, selected)).toBeUndefined();
+      expect(disposed).toBe(preparations);
+      expect(yield* registry.getInstance(otherId)).toBe(direct);
+
+      catalog = { endpoint: 2, models: ids };
+      yield* mutator.reconcile({ [id]: selected, [otherId]: configured });
+      const idOnly = (yield* registry.getInstance(id))!;
+      expect(idOnly.continuationIdentity).toEqual(prepared.continuationIdentity);
+      expect((yield* idOnly.snapshot.getSnapshot).models[2]?.name).toBe("Driver Sol");
+
+      yield* mutator.reconcile({ [id]: configured, [otherId]: configured });
+      expect((yield* registry.getInstance(id))?.continuationIdentity).toEqual(
+        direct.continuationIdentity,
+      );
+      expect(created.at(-1)?.config.customModels).toEqual(["saved"]);
+    }).pipe(Effect.provide(layerBaseDeps)),
+  );
+
+  it.effect.each(["duplicate", "invalid", "managed", "secret conflict", "failed", "slow"] as const)(
+    "keeps a %s preparation off the direct launch path",
+    (failure) =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("codex_prepared");
+        const driverKind = CodexDriver.driverKind;
+        const pluginId = "example/preparation";
+        const declaration = {
+          localId: "route",
+          version: "1",
+          optIn: true,
+          order: 0,
+          driverKinds: [driverKind],
+          configFields: [],
+          environmentNames: ["CONFLICT"],
+        } as const satisfies ProviderPreparationDeclaration;
+        const entered = yield* Deferred.make<void>();
+        const driver = withProviderPreparations(
+          { ...CodexDriver, create: () => Effect.die("direct launch") },
+          [
+            {
+              pluginId,
+              releaseId: "fixture",
+              hostApiVersion: "1",
+              declaration,
+              presets: [],
+              implementation: {
+                declaration,
+                prepare: () =>
+                  Deferred.succeed(entered, undefined).pipe(
+                    Effect.andThen(
+                      failure === "slow" ? Effect.never : Effect.fail("private transport detail"),
+                    ),
+                  ),
+              },
+            },
+          ],
+          createPreparedProviderInputs(),
+        );
+        const selected = withProviderPreparationSelection(
+          { driver: driverKind, config: failure === "managed" ? { setupMode: "managed" } : {} },
+          failure === "invalid" ? "invalid" : pluginId,
+        );
+        const vars = selected.environment ?? [];
+        const entry: ProviderInstanceConfig = {
+          ...selected,
+          environment:
+            failure === "duplicate"
+              ? [...vars, ...vars]
+              : failure === "secret conflict"
+                ? [...vars, { name: "CONFLICT", value: "saved", sensitive: true }]
+                : vars,
+        };
+        const build = yield* Effect.forkChild(
+          makeProviderInstanceRegistry({
+            drivers: [driver],
+            configMap: { [instanceId]: entry },
+          }),
+        );
+        if (failure === "slow") {
+          yield* Deferred.await(entered);
+          yield* TestClock.adjust("10 seconds");
+        }
+        const { registry } = yield* Fiber.join(build);
+        expect(yield* registry.getInstance(instanceId)).toBeUndefined();
+        const [row] = yield* registry.listUnavailable;
+        expect(row?.availability).toBe("unavailable");
+        expect(row?.unavailableReason).not.toContain("private transport detail");
+        expect(yield* Deferred.isDone(entered)).toBe(failure === "slow" || failure === "failed");
+      }).pipe(Effect.provide(layerBaseDeps)),
   );
 
   it.effect.each(["replacement", "removal", "creation failure"] as const)(

@@ -23,6 +23,7 @@ import { resolveServerInstallation } from "../cli/invocation.ts";
 import { readAlwaysOn } from "../cloud/alwaysOn.ts";
 import { readAgentActivityPublishingActive } from "../cloud/config.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
+import { hasSupervisor } from "../cloud/serverRestart.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
@@ -257,9 +258,9 @@ export const make = Effect.gen(function* () {
       projectCodeAffected: true,
       projectCodePath: true,
       projectCodeFileHistory: true,
-      projectCodeIndexEvents: true,
       requiredWorktreeBootstrap: true,
       worktreeLaunchWithoutBaseRef: true,
+      threadShellPolicyKind: true,
       threadSettlement: true,
       threadAutoSettlement: true,
       storageCleanup: true,
@@ -267,13 +268,16 @@ export const make = Effect.gen(function* () {
       databaseStorage: true,
       otlpEndpointCheck: true,
       skillsLibrary: true,
+      providerPluginManagement: true,
+      featureCompanionManagement: true,
+      pluginCatalog: true,
       textGeneratorUpdates: true,
       agentMcpServerUpdates: true,
       secretSourceCheck: true,
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,
       worktreesDirectory: true,
-      ...(hostPlatform === "darwin" ? { fastWorktreeCheckout: true } : {}),
+      ...(hostPlatform === "darwin" ? { fastWorktreeCheckout: true, peekabooAccess: true } : {}),
       threadAutoSettlementScope: true,
       threadRestartContinuation: true,
       projectSettingsOverrides: true,
@@ -314,6 +318,8 @@ export const make = Effect.gen(function* () {
       triage: true,
       oneTimeSchedules: true,
       modelEvaluations: true,
+      pluginGenerationControls: true,
+      pluginModelRoles: true,
       freshContext: true,
       scheduledTaskThreadModes: true,
       scheduledTaskSendMode: true,
@@ -328,6 +334,7 @@ export const make = Effect.gen(function* () {
         ? { serverSelfUpdateProgress: true }
         : {}),
       ...(serverSelfUpdate === "boot-service" ? { serverUpdateStaging: true } : {}),
+      ...(hasSupervisor(serverConfig, launcher.managed) ? { serverRestart: true } : {}),
       ...(desktopAppUpdate ? { desktopAppUpdate: true, desktopAppChannelSwitch: true } : {}),
       serverBrowser: true,
       peerLinks: true,

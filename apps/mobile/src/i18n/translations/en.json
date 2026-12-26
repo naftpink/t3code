@@ -2571,6 +2571,8 @@
     "'s providers but can't change their settings."
   ],
   "192c9355c404e1c1": "Configure a provider with in-app sign-in in web or desktop Settings.",
+  "939fb3a63e144fe3": "Direct",
+  "68f1c6fce251985a": "Connection",
   "2c11d08fee52b9e3": "Could not read the sign-in state.",
   "caa7d94f4b91f896": "Could not update provider sign-in.",
   "87db335d17f1a59a": "Discovering sign-in methods…",
@@ -2776,6 +2778,7 @@
   "2766377be360c044": "Could not save settings",
   "1a4a8e845b1c3a17": "Select a project with a checkout on a connected environment.",
   "fcfd9931dae568c4": "Connect an environment to change its settings.",
+  "bd08a6cf3676f163": "Default thread type",
   "7baeba88b961ec4c": "Environment-wide setting. Select All projects to change it.",
   "5f4e3704eb9ccb53": [
     "This connection can view ",
@@ -3433,6 +3436,7 @@
   "d541200967925ba0": "Not started",
   "9ce481a7fc9fd402": "Start another shell for this thread",
   "22aa380db6f12f31": "Save securely",
+  "985c46316bd863b9": "Approve fill",
   "3dc0cbed875782b8": "Value",
   "334d39ccc4da3883": "Enter values securely",
   "60bdf5a1798475b3": "Enter securely",
@@ -3624,10 +3628,12 @@
   "509a461bc24d0107": "Attachments",
   "7ac271fd763812bc": "Queued message",
   "202218c66cf95127": "Sent by T3 Code",
+  "c7bdacf87cd50321": "Waiting for its request to start",
   "79dc8f0e03d92a29": "Editing",
   "a4a5a4c55a65e00d": ["Actions for queued message ", ["number"]],
   "30acc752519ca54c": "Send now",
   "d6b87a22ba495d54": "Edit",
+  "468b5a742d557f4e": "Open request",
   "7e1dfa006cfc266b": "Remove",
   "9ebb6f7648b9bd30": "Queued",
   "a796b45c2e893fdf": [
@@ -3745,6 +3751,19 @@
     ["usage"],
     " while this machine is overloaded. Stopping it helps the rest."
   ],
+  "46012aa515c65329": "The message is back in the composer.",
+  "fae87e8256f924cf": "Could not put the message back.",
+  "8926cd2b89fd6a50": "Check status",
+  "33747ce479f9f30c": "Retry response",
+  "b3b64259d6648e1d": "Decline",
+  "c5dfd9f801d36d0f": "The message could not be loaded.",
+  "ae0e864ae660cfc2": "Put back in composer",
+  "9100a11cdb76a1c1": "The policy change was refused.",
+  "88c02644ff20fa45": "This thread's policy is unavailable. Messages can't be sent until this thread uses a policy that can load. Reset it to the built-in chat policy to continue.",
+  "955f4d2c69285351": "Policy reset awaiting confirmation",
+  "65ba74bfdd717d81": "After the reset, messages waiting for approval can no longer be approved, but you can put them back in the composer.",
+  "e833de60096162c8": "Reset to chat policy",
+  "d26f26807ad6c638": "Retry policy reset",
   "3d6039f3e56f6448": "Waiting for host state",
   "3b9a568cd929340c": [
     [
@@ -3957,6 +3976,7 @@
   "e83195b8efce45d6": "The side chat is no longer available.",
   "9f2c6d51d49ab51c": "Could not set the side chat's permission mode.",
   "ca4a81232e0343af": "Could not send the side chat message.",
+  "b92250a512ed4ca2": "Make room for this message's attachments in the composer, then try again.",
   "f79e35cb72c72980": "Queue",
   "106be1e8dc6f2be8": "Steer",
   "c09ec4b564598a2f": "Restart",
@@ -4870,14 +4890,58 @@
     ["number"],
     " needs a path under body, headers or query, and a value."
   ],
+  "87d318b2e20006b7": "Sent to the website",
   "56bee13ecd65205d": "Stored securely, never shown to the agent",
   "ae5217891f33d8de": "Agent access for 24h",
   "e2e8254c030c566c": "Hidden from agent",
+  "49b211568dc2cce6": "Fills this field once and doesn't submit the form. After that, the website and the agent can read the value.",
   "8e204ff0a93b163a": "Kept out of chat, in a private file this agent's commands can read for 24 hours",
   "a378af4be3c2c500": "Kept out of chat, in private files this agent's commands can read for 24 hours",
+  "72c6b7436463f88a": "Website",
+  "c5b4a12203e1c253": "Field",
   "a5d0450a81e31cfa": "Paste the secret",
   "5b9acf8a434c232e": "Saved securely and kept private",
+  "a731337cdb37db50": "Approved for one browser fill",
+  "00ea67059da272e6": "Sent to the website, but it may not have been accepted",
+  "00a4005ffdca4a10": "Used by the agent",
+  "529c1788b5185f6f": "Expired. Ask again for a fresh one",
+  "5481e7b1e73f1dc7": "Time ran out for this browser fill. The agent can ask again",
+  "a21e711d7c0fed69": "Revoked. Ask again for a fresh one",
+  "d8b429358eefa095": "The page or request changed. The agent can ask again",
   "383ec0d25615ca90": ["Use a 1Password reference like ", ["example"], "."],
+  "5fb4815acc6947ae": "Account",
+  "8da03f673567b074": [
+    "The account shorthand, sign-in address without ",
+    ["scheme"],
+    ", or ID that ",
+    ["command"],
+    " shows."
+  ],
+  "5f6aaaac8ca19fe2": "Enter a valid secret reference.",
+  "0bad5203c9c01952": [["machine"], " could not read its settings"],
+  "4b2d18a03a38f7fd": [["machine"], " is using default settings"],
+  "6f0730c4161a1a4f": [
+    "T3 Code could not read ",
+    ["file"],
+    ". On ",
+    ["machine"],
+    ", check that the file can be opened. You cannot save settings until then. T3 Code has not changed the file."
+  ],
+  "a18348be4ab2c6de": [
+    ["file"],
+    " was rejected because it is not a valid JSON object. Fix the file on ",
+    ["machine"],
+    ". You cannot save settings until then. T3 Code has not changed the file."
+  ],
+  "494a6e7240dd6602": [
+    ["file"],
+    " was rejected because ",
+    ["setting"],
+    " is not valid. Correct that setting on ",
+    ["machine"],
+    ". You cannot save settings until then. T3 Code has not changed the file."
+  ],
+  "a8e62e8f4041ba11": "The page changed or time ran out, so nothing was filled. The agent can ask again.",
   "6e0ac92f285866e9": ["Not available on this server: ", ["hint"]],
   "a033a865a7861bfe": ["Authenticated as ", ["account"], " · ", ["detail"]],
   "c0012a8eed24d513": ["Authenticated as ", ["account"]],
@@ -7317,12 +7381,60 @@
   "52e0f2acd8eefc92": "Attached image",
   "a9406cb603a18154": "Attached images",
   "d18a37db2d462005": ["File: ", ["name"]],
+  "7e964d0182e4a227": "Connect an environment to see its plugins.",
+  "2c67898d16ecc40a": [
+    "These settings do not limit plugins on ",
+    ["environments"],
+    ". Update T3 Code there to use them."
+  ],
+  "b1ed4d4af0ef8fc9": "No plugin on your connected environments calls a model in the background.",
+  "178859c4efb64c1b": "Paused by the switch above.",
+  "fcf3cfbe481eecd2": ["Paused on ", ["environments"], "."],
+  "ea2b33276d923e40": [["calls"], " of ", ["limit"], " calls today. Stopped until midnight."],
+  "4f2e365adce4d421": [
+    ["calls"],
+    " of ",
+    ["limit"],
+    " calls today, ",
+    ["tokens"],
+    " tokens. Stopped until midnight."
+  ],
+  "3df8676828a75095": [["calls"], " of ", ["limit"], " calls today"],
+  "4e0ca1147e8feddc": [["calls"], " of ", ["limit"], " calls today, ", ["tokens"], " tokens"],
   "9de35f14a75f98a8": "You have control",
   "643c9b87c32198a6": "Agent has control",
   "d7e20b83b8345d80": "Another viewer has control",
   "19dd7c79d1e9f4bd": "Watching",
   "92e9afbfdc86045e": "This server's host blocks the sandbox its browser runs in. Run this once on the host, then try again:",
   "edb75d060a9d1e01": "This server's host is missing libraries its browser needs. Run this once on the host, then try again:",
+  "496fc9e4772e4714": "Code search is not available on this server.",
+  "3e1749a1f67076a5": ["Code search with ", ["plugin"], " took too long. Try a narrower search."],
+  "5b0c76b51989d46e": [
+    "Code search with ",
+    ["plugin"],
+    " found too much to return at once. Try a narrower search."
+  ],
+  "983ddeb944ea0008": [
+    "Code search needs ",
+    ["plugin"],
+    ". Install it on this server, turn on “Code search in drafts and threads” for it in Settings → Plugins on web or desktop, then restart the server."
+  ],
+  "c07746aecd121e8b": [
+    "This server is set to search code with ",
+    ["plugin"],
+    ", which is not running. It may be disabled."
+  ],
+  "c1942b196a7371d2": [
+    "This server is set to search code with ",
+    ["plugin"],
+    ", which does not support code search."
+  ],
+  "394cfc05f613bb47": [
+    "Code search with ",
+    ["plugin"],
+    " cannot read this thread. It may be archived."
+  ],
+  "6125e4b7ccabf199": ["Code search with ", ["plugin"], " failed."],
   "ced6b5dc74e91b82": "Relay returned status for a different environment.",
   "283d4534fc9560c4": "Relay returned status for a different environment endpoint.",
   "5363258747067212": "Relay returned a descriptor for a different environment.",
@@ -7743,9 +7855,19 @@
   "d4c2ae84e841347e": ["This removes ", ["count"], " grouped project entries."],
   "883dcb0264d65bf1": "Those threads and any archived threads are deleted from T3 Code. Provider sessions are kept.",
   "f8991a490732b907": "Any archived threads are deleted from T3 Code. Provider sessions are kept.",
-  "bebcd316dae945d9": "This removes only the project entries, not the files on disk.",
+  "f0f93e6377406b2d": "Any data plugins saved for this project is deleted too. Files on disk are kept.",
+  "4fa595c89e45eb46": "Any data plugins saved for this checkout is deleted too. Files on disk are kept.",
   "35dbd4fa0d95b57e": "Other entries in this grouped project are unaffected.",
   "0e54bead1984a4c7": "This action cannot be undone.",
+  "59cc440ad0fe73ac": [
+    "Plugins cannot read ",
+    ["path"],
+    ". Its .git points to a repository that does not name this folder. If you moved a worktree, run ",
+    ["repair"],
+    " in the folder. If its Git directory is stored elsewhere, set ",
+    ["setting"],
+    " to the folder."
+  ],
   "fc2ffe5f298d89fa": "This environment session is no longer valid (invalid_credential). Refresh the page or quit and reopen T3 Code.",
   "f35ed412353e4761": "The environment did not respond to the PR request.",
   "fbd8f6c6e68baa18": "The environment was removed.",
@@ -7808,6 +7930,8 @@
     "."
   ],
   "bea831d808c58a30": "Server update failed:",
+  "4984b069e93dc2f7": "The server did not answer, so it was not restarted.",
+  "c75197998c328a75": "The server has not come back. Check T3 Code on that machine.",
   "806f44c2bf6a1aa6": "T3 Code tools",
   "4794fd5ae2302a97": [["count"], " always allowed"],
   "7d58eea9b7b3617b": "Could not synchronize environment data.",
@@ -7880,6 +8004,31 @@
   "a9085ba0260e7e7b": "Completed",
   "8faa4d870b9d92cd": "Interrupted",
   "50961c67ff831d25": "Cancelled",
+  "e0d88cd2b1394a36": "No longer available",
+  "b807e170981d616a": "Open the original thread to respond.",
+  "48e82534e6f6302b": "No saved response was found. Retry this response or check its status again.",
+  "09dd3187126d4915": "The response may have been saved. Check its status before responding again.",
+  "35d467ce9a3ccdbe": "Saving response…",
+  "5fa3e146fc9bf087": "This connection cannot approve or decline this request.",
+  "be748ff005091ead": "The response was not accepted. The request may have changed.",
+  "0a4087a49999bc9d": "Built-in chat",
+  "a7cf1b9a8ae7570b": "Start new threads as ordinary chats.",
+  "e924b08b4c9577cc": "Distribution default",
+  "245d86d821ce389b": [
+    "The distribution default cannot run on ",
+    ["environments"],
+    ". New threads that use it are refused there."
+  ],
+  "f4e0ab0625ab5237": [
+    "No distribution default is declared on ",
+    ["environments"],
+    ". New threads that use it are refused there."
+  ],
+  "c16414475330f80b": [
+    "It is not known whether a distribution default is declared on ",
+    ["environments"],
+    "."
+  ],
   "ca61934875e62c42": "Starting",
   "4124c529476df32b": [["label"], " ", ["elapsed"]],
   "afb937fdab286709": [["label"], " in ", ["elapsed"]],
@@ -9906,6 +10055,8 @@
   "2f7cc468e7ae06d8": ["Changed ", ["fileName"]],
   "d4471bc42477dbff": "Searched the web",
   "9e804a6f336ca577": "Approval requested",
+  "b18e3e588eda37c4": "Approved",
+  "3b920b9d4a91546f": "Expired",
   "07f0df035a3cea89": "Input requested",
   "8ddb4a77c3d05bb4": "Checkpoint captured",
   "e2927f34730718d0": "Interrupt requested",
@@ -9958,6 +10109,8 @@
   "2f203d694df1d443": "Update the server and control environment processes.",
   "3784848cc2c6116c": "Control previews",
   "51010804cdb18f40": "Open browser previews and host browser automation.",
+  "a88ededddc0b66f2": "Control native previews",
+  "e6a947490a83a852": "Click inside native app windows that an agent has just observed.",
   "ea63f60d442e9f7b": "View diagnostics and usage",
   "3643c52a8a8c82e8": "Read process diagnostics, resource history, and usage totals.",
   "3be8820e21d6191e": "View terminals",
@@ -10363,6 +10516,9 @@
   "8bac05ba4a2e72e0": ["Could not migrate the local connection catalog: ", ["cause"]],
   "fae7a198c6fa085d": ["Could not load the mobile device identity: ", ["cause"]],
   "4a7775ae5fe46d1b": [["feature"], " environments are only available in the desktop app."],
+  "7d5e182467672d61": "Extensions",
+  "a4dc6bddfaac15ca": "Extension unavailable",
+  "bc5adc79bb8fc653": "This extension cannot run on this device. Your saved view is preserved.",
   "8d312dd412580772": "Reconnect to this environment and try again.",
   "5cc512fd5cc02f57": "The local file is unavailable.",
   "42c2b330d1501e1d": "The attachment is unavailable.",
@@ -10399,6 +10555,8 @@
   "d97bd583d69dc5a9": [["organization"], "'s policy does not allow the ", ["label"], " provider."],
   "691c08f08800a319": "Provider not allowed",
   "7f6dda27bd0ba283": [["message"], " Choose another model."],
+  "57cd4c3d3a5351c0": "Provider connection",
+  "1e0d054bedd42ec0": "Choose an available connection or return to Direct.",
   "06e3ce911dc8cc02": "Model turned off for this project",
   "daa3a3fe99993cdb": "Turn it back on from web or desktop, or choose another model.",
   "95893f3af79e8bf9": [["provider"], " model unavailable"],
@@ -10849,8 +11007,8 @@
     " to save it."
   ],
   "bec1ad1f8e0c8823": "Your edit is still in the composer.",
-  "6523120a122f473a": "Too much context",
   "13e193600720c760": "Side chat not started",
+  "81a6721028d4c921": "Put /side at the start of a line to ask privately, or remove it to send this to the main thread.",
   "41eefa9664feb838": "Ask a side question",
   "a2d531704cf91055": ["Type the question after ", ["command"], ", then send it."],
   "52149553c01146a9": ["Start a ", ["provider"], " thread first"],
@@ -11812,6 +11970,12 @@
   ],
   "97dc8d17b7903d75": "Update",
   "29ae57a173db626e": "No newer version is available yet.",
+  "9deae3f5c9da2159": "Plugin model use",
+  "9c2d7fd66238aff3": "Plugins call models on their own only when you turn them on here. Agent runs they start in threads are not paused, limited or counted.",
+  "c1f16e44f347c24e": "Pause plugin model use",
+  "be39c667fb67ae87": "Stop every plugin's own model calls. Thread titles, commit messages and T3 Code's other text generation continue.",
+  "53d8068d70f65a9a": "Call a model in the background",
+  "cf9c7762c7a980e2": "Daily call limit",
   "4e75e24839ff0af8": ["Remove ", ["name"], " from the project"],
   "37e80263a4e725ab": "Remove",
   "fb3e47fd490abb12": "Clear thread search",
@@ -11910,8 +12074,8 @@
   "ae211d5b43d0bd29": "Hides the project from project pickers. Threads and files are kept.",
   "fbc4eeaff3065c7c": "Danger",
   "728196a992e71c49": "Remove this project everywhere",
-  "d58cd2a76b084587": "Deletes the selected machine's checkout entries and their threads. Other machines and files on disk are not touched.",
-  "d99a4e78be52f928": [
+  "8e3202fe7fcf0f16": "Deletes the selected machine's checkout entries, their threads and any data plugins saved for them. Other machines and files on disk are not touched.",
+  "3d2a662cee63d649": [
     [
       "count",
       "plural",
@@ -11919,12 +12083,12 @@
         "other": [
           "Deletes all ",
           ["count"],
-          " checkout entries and their threads on every machine. Files on disk are not touched."
+          " checkout entries, their threads and any data plugins saved for them on every machine. Files on disk are not touched."
         ]
       }
     ]
   ],
-  "d179fae673996bf1": "Deletes the project entry and its threads. Files on disk are not touched.",
+  "e02c97ba72a92cc5": "Deletes the project entry, its threads and any data plugins saved for it. Files on disk are not touched.",
   "f6847180c0cc3391": ["Remove checkout ", ["path"]],
   "82c158f932fbb0db": "Choose a project with the filter above to manage its name, checkouts and removal.",
   "fa38c677c3af4f00": "This project has no checkout on the selected connected environments. Change the filter above.",
@@ -12596,6 +12760,8 @@
   "195408eb265c7db4": "Close files",
   "895fa5806e9d7771": ["Audio · ", ["size"]],
   "b25c8e5689b78802": "Audio",
+  "c7b7ceb884664b8e": "This message has an attachment that cannot be restored.",
+  "0b183e0210f2132e": ["Could not restore attachment: ", ["name"]],
   "86fd51626c947328": "Pause audio",
   "8f9d7e25b9257659": "Retry audio",
   "7304ce075cc49112": "Play audio",
@@ -12606,6 +12772,7 @@
   "5576fbfe6ee82d77": "Loading threads…",
   "234faf7d865dd9e7": "Couldn't search thread messages",
   "de4527462589ccca": ["No threads in ", ["project"]],
+  "14d32d0496a2f21e": "This thread's policy is unavailable. Messages can't be sent until this thread uses a policy that can load. Reset it to the built-in chat policy to continue.",
   "660cc8dae49b790d": "Could not send queued message",
   "5d10a3131a8d5949": "Automation",
   "4fb2612d7b539d95": "Could not resume queue",
@@ -12613,6 +12780,7 @@
   "b5e9dcc6e500bf20": ["Send now, queued message ", ["number"]],
   "2ef0a0cae25e2ffd": "Queue paused",
   "62180f6d3648fd2f": "No messages waiting in this queue.",
+  "8bd12751df232018": "Waiting for its request to start",
   "d506b798402041ab": "Send now",
   "93588122692ad0be": "Opening thread…",
   "9950fe1527269349": "Environment not added",
@@ -13086,6 +13254,7 @@
   "af3f008d527296eb": "Stop voice input",
   "90a904efa41ed1d8": "Open microphone settings",
   "7b24d6356be51736": "Start dictation",
+  "290f5c80b4627e65": "Some context is unavailable. Remove it from the draft and try again.",
   "6cd19936ba9f9f89": "Retry dictation",
   "136e886dfbe5951a": "The voice recorder isn’t ready. Try again.",
   "8aa3e3ac3bbc5255": "Update T3 Code to transcribe on an environment.",
@@ -14265,6 +14434,8 @@
   "6d9e35f578d63286": "User",
   "9e7efc7aa9e65225": "Assistant",
   "15166c1be00d83be": "Unavailable",
+  "d8798672f3fb2cf2": ["Using address ", ["number"], ". Models: ", ["count"]],
+  "b413ee25ac506f75": "Could not save the connection.",
   "19b5de43dfdebc14": "Tool",
   "1c8d815da2ff7a15": ["Summary ", ["id"]],
   "062c8ac9b4b2c90f": [
@@ -14282,12 +14453,7 @@
   "7c82dba452a1d6f1": "Instruction following",
   "bc4190bde6b39405": "Verification",
   "0cd2327b7cf6998a": "Not established",
-  "521c92ef83482a52": "A newer index is being built.",
-  "ab6cc6a1c83887e5": "The last refresh failed, so this index is still answering.",
   "c13dad6885476eb9": "Indexing",
-  "9f1fab830b8eb777": "Building the first index for this checkout.",
-  "3d5cb9b068122034": "Index failed",
-  "1252cd03e0cf0689": "Building the first index for this checkout failed. The next code query tries again.",
   "406d82a67b42005b": "This server does not report index freshness.",
   "89c76f4859fe07a7": ["Index generation ", ["generation"], " matches the checkout."],
   "badcd39a1362e33d": [
@@ -14301,7 +14467,7 @@
   "e0a0874f6d657a14": "Some files are not indexed or references are unresolved. Results may be missing.",
   "71ff7d1b68d17886": ["Stale @", ["commit"]],
   "7a3ecdbd47bd6023": "Stale",
-  "7f9c748b8a66b0a0": [
+  "3648ee7291579e08": [
     [
       "count",
       "plural",
@@ -14310,7 +14476,7 @@
         "other": [["count"], " files have changed since indexing."]
       }
     ],
-    " Code queries refresh the index, and so do agent turns while automatic indexing is on."
+    " The next code query refreshes the index."
   ],
   "85af5a165188d20b": "Another code query is indexing this checkout.",
   "602895fa8be50fe2": "Not indexed",
@@ -14438,7 +14604,6 @@
       }
     ]
   ],
-  "5e748843b7ef82f7": "CLI proxy",
   "18ade595c88e8fc6": "Conversation summaries",
   "ac5d49f80442fba6": ["Not sent: ", ["reason"]],
   "12e7b54837cb5e5e": "As sent",
@@ -14742,24 +14907,6 @@
   "f93fc8edaa39ffbb": "No visible threads",
   "0433a8cb9c33e32d": "Turn off Hide offline environments in Settings → Labs → Zack settings, or choose another filter.",
   "4eb3f082ddc511a6": "Online environments",
-  "de81b8671a92ef15": [
-    "Addresses are reached from ",
-    ["environment"],
-    ", so localhost means that machine. The key is the proxy's client key."
-  ],
-  "d748a857ce4268a1": "Proxy addresses",
-  "cd5be9b928f4693d": "Client API key",
-  "a28d65f418772dde": "Saved. Enter a new key to replace it",
-  "5abd033862230d33": "Client key saved",
-  "dccb493a06edf821": "No client key set",
-  "c3f7f61a529d13ed": "Add CLI proxy",
-  "6ed6c09310ea5871": "Send Claude and Codex model requests through a proxy you run.",
-  "ef3f21210987bcf0": "Remove CLI proxy",
-  "101db6e8758a3181": "Remove the CLI proxy?",
-  "88bf835c1de10c22": "Instances set to use it cannot run until you turn the switch off for them.",
-  "641a68660236a4ec": "Could not update the CLI proxy switch.",
-  "d2de1ec6c4fa83e1": "Use CLI proxy",
-  "07fb6caa498ef768": "Send this instance's model requests through the CLI proxy.",
   "d0f838463ffc7301": "Could not save model evaluations",
   "3c9a1695e2c451da": "Use text generation model",
   "47d25f7c237b998d": ["Model evaluations · ", ["environment"]],
@@ -14842,7 +14989,7 @@
   "01abb29a31d9a92b": "When a Codex thread's context reaches the limit, continue in a fresh conversation built from summaries and the newest messages. Needs summaries.",
   "60493c31e2a8039c": ["Above ", ["count"], " tokens"],
   "1ffdf863970808a6": "LCM: external history",
-  "badf102c8f664ec5": "Offer Lauren Tan's pstack workflows as skills in every provider. Run $pstack:setup-pstack once to choose models.",
+  "99a992f94b07cabe": "Offer the pstack plugin's workflows as skills in every provider. Install pstack and choose its models in Settings → Plugins on web or desktop.",
   "bfc709fe24d24e25": "Skills library",
   "ea50d5b1a0a37d61": "Share skills across providers and accounts. Off restores separate skill folders.",
   "c7567355e92abb14": "Refresh skills library",
@@ -14868,12 +15015,6 @@
   ],
   "1fe03c7ca050f4ff": "Hides details",
   "95b49a7fe24ad207": "Shows paths and how to fix it",
-  "42b750b12f771f91": "Automatic code indexing",
-  "08db2758f8ed6149": "Index a project when you add it, and a worktree while an agent works in it. A worktree's index is removed when its thread settles. While this is off, a checkout only indexes when something asks it a code question.",
-  "c179a32c1cebf4e9": ["\"", ["address"], "\" is not an http or https address."],
-  "09a7429306924368": ["Enter at most ", ["count"], " addresses, in order of preference."],
-  "1b0b10bea40388dc": "Enter the client key again. Adding an address removes the saved key.",
-  "255d746146cba863": "cli proxy",
   "e1a5cece23a5a9c8": "hide offline environments",
   "76a31c99fcd34015": "legacy",
   "1c0cb0cb37c85a9b": "plan mode",
@@ -14916,5 +15057,34 @@
   "b43ed152123f19ae": "Switch to plan mode",
   "ecba6274d5774fc3": "Switch to default mode",
   "de4e2650162e7a36": "Signed in on",
-  "2a756276fa9be701": "One login, one quota: these instances share this limit."
+  "2a756276fa9be701": "One login, one quota: these instances share this limit.",
+  "12a13afce1d1dffe": "Stop",
+  "137f33e57951d96e": "No preview sessions in this thread.",
+  "15a6159cfaa28817": "Unable to display preview",
+  "1e0fe338f70056cc": "Session ended",
+  "38aed8e11b52c517": "Preview access denied",
+  "8e24e6c7d9263a57": "Preview disconnected",
+  "932344cf5ade5251": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "View preview",
+        "other": ["View ", ["count"], " previews"]
+      }
+    ]
+  ],
+  "a2f37a9a5a32ee82": "Current observation",
+  "a6ac50c39421b909": "Close preview sessions",
+  "bcb4cd48faa6cf1a": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "One preview shared",
+        "other": [["count"], " previews shared"]
+      }
+    ]
+  ],
+  "d4c04d023c4ba0cf": "Preview sessions"
 }

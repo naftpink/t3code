@@ -1,4 +1,5 @@
 import * as SkillsLibrary from "./skills/SkillsLibrary.ts";
+import * as PstackFeatureHost from "./pstack/PstackFeatureHost.ts";
 import * as PstackPack from "./pstack/PstackPack.ts";
 import * as HolographicMemory from "./project/knowledge/HolographicMemory.ts";
 import * as ProjectKnowledge from "./project/knowledge/ProjectKnowledge.ts";
@@ -8,7 +9,6 @@ import * as ConversationSummaries from "./project/conversationSummaries/Conversa
 import * as ModelEvaluationSubagentRefresh from "./modelEvaluations/ModelEvaluationSubagentRefresh.ts";
 import * as ModelEvaluations from "./modelEvaluations/ModelEvaluations.ts";
 import * as ExternalHistory from "./project/externalHistory/ExternalHistory.ts";
-import * as CodeIndexReactor from "./project/knowledge/CodeIndexReactor.ts";
 import * as CodeIntelligence from "./project/knowledge/CodeIntelligence.ts";
 import * as FileHistory from "./project/knowledge/FileHistory.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -42,6 +42,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Context from "effect/Context";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
@@ -121,8 +122,14 @@ import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitio
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
+import * as SecretProviderCatalog from "./secrets/SecretProviderCatalog.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
 import * as ProviderDriverCatalog from "./provider/ProviderDriverCatalog.ts";
+import * as ProviderPluginSource from "./plugins/ProviderPluginSource.ts";
+import * as ProviderPluginInstaller from "./plugins/ProviderPluginInstaller.ts";
+import * as FeaturePluginInstaller from "./plugins/FeaturePluginInstaller.ts";
+import * as PluginCatalog from "./plugins/PluginCatalog.ts";
+import * as PeekabooAccess from "./plugins/PeekabooAccess.ts";
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as RetiredInference from "./retiredInference.ts";
@@ -152,6 +159,7 @@ import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
+import * as BrowserCredentialTargets from "./preview/BrowserCredentialTargets.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
@@ -257,7 +265,9 @@ import {
 import * as CloudCliTokenManager from "./cloud/CliTokenManager.ts";
 import * as CloudCliState from "./cloud/CliState.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
+import { holdOtherAddress, refuseAnsweredPort } from "./desktopPort.ts";
 import * as DesktopAppUpdate from "./desktopUpdate/DesktopAppUpdate.ts";
+import * as ServerRestart from "./cloud/serverRestart.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HistoryReads from "./diagnostics/HistoryReads.ts";
@@ -281,6 +291,12 @@ import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as FeatureRuntime from "./plugins/FeatureRuntime.ts";
+import * as ContextCoordinator from "./plugins/ContextCoordinator.ts";
+import * as FeatureHostLayers from "./plugins/FeatureHostLayers.ts";
+import * as FeaturePreviewHttp from "./plugins/FeaturePreviewHttp.ts";
+import * as FeatureProviders from "./textGeneration/FeatureProviders.ts";
+import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as ToolSearch from "./orchestration-v2/ToolSearch.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
@@ -293,7 +309,6 @@ import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as WorktreeBranches from "./orchestration-v2/WorktreeBranches.ts";
 import * as EffectOutboxV2 from "./orchestration-v2/EffectOutbox.ts";
-import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
@@ -348,6 +363,7 @@ const layerProviderEventLoggers = Layer.effect(
 const layerPtyAdapter = NodePtyAdapter.layer;
 
 const layerServerSettings = ServerSettings.layer.pipe(
+  Layer.provideMerge(SecretProviderCatalog.layer),
   Layer.provide(ServerSecretStore.layer),
   Layer.provideMerge(ManagedPolicy.layer),
   Layer.provideMerge(SqlitePersistence.layerConfig),
@@ -448,7 +464,19 @@ const layerHttpServer = Layer.unwrap(
       tailscaleServeEnabled: config.tailscaleServeEnabled,
       privateNetworkOnly: config.privateNetworkOnly,
     });
-    yield* ManagedLimits.closeTailscaleServeTo(policy, { host: bindHost, port: config.port });
+    const desktop = config.mode === "desktop";
+    let settleOtherAddress = (_server: NodeHttp.Server): Effect.Effect<void> => Effect.void;
+    let httpServer: NodeHttp.Server | undefined;
+    if (ManagedLimits.allowsRemoteClients(policy)) {
+      settleOtherAddress = yield* holdOtherAddress(bindHost, config.port, desktop);
+    } else if (desktop) {
+      yield* refuseAnsweredPort(config.port);
+    }
+    yield* ManagedLimits.closeTailscaleServeTo(policy, {
+      host: bindHost,
+      port: config.port,
+      desktop,
+    });
     const runSync = Effect.runSyncWith(yield* Effect.context<never>());
     return NodeHttpServer.layer(
       () => {
@@ -461,6 +489,7 @@ const layerHttpServer = Layer.unwrap(
         if (config.privateNetworkOnly) {
           runSync(closeNonPrivateNetworkConnections(server));
         }
+        httpServer = server;
         return server;
       },
       {
@@ -473,7 +502,14 @@ const layerHttpServer = Layer.unwrap(
         // `threshold` when context takeover is disabled).
         websocket: { perMessageDeflate: true },
       },
-    ).pipe(Layer.merge(layerSpawner), Layer.merge(layerFileSystem));
+    ).pipe(
+      (layer) =>
+        Layer.effectDiscard(
+          Effect.suspend(() => (httpServer ? settleOtherAddress(httpServer) : Effect.void)),
+        ).pipe(Layer.provideMerge(layer)),
+      Layer.merge(layerSpawner),
+      Layer.merge(layerFileSystem),
+    );
   }),
 ).pipe(
   Layer.provide(ManagedPolicy.layer),
@@ -664,6 +700,8 @@ const layerServerEnvironment = ServerEnvironment.layer.pipe(
 );
 
 const layerAuth = EnvironmentAuth.layer.pipe(
+  // Only here, not in the CLI's layer, which runs beside a live server.
+  Layer.tap((context) => EnvironmentAuth.revokeDesktopSessions.pipe(Effect.provide(context))),
   Layer.provideMerge(layerPersistence),
   Layer.provide(layerServerEnvironment),
   Layer.provide(ServerSecretStore.layer),
@@ -723,6 +761,14 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(ContextCoordinator.layer),
+  Layer.provideMerge(
+    FeatureHostLayers.layerTasks.pipe(
+      Layer.provide(RuntimeLayer.layerEventSink),
+      Layer.provideMerge(FeatureProviders.layer),
+      Layer.provide(TextGenerators.layer),
+    ),
+  ),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -827,15 +873,22 @@ const layerServerRestart = Layer.effect(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
-    // As in runServerCommand, only the desktop app passes a bootstrap token; `serve --mode desktop` by hand has no supervisor.
-    const desktopLaunched = config.mode === "desktop" && config.desktopBootstrapToken !== undefined;
-    if (!desktopLaunched && !launcher.managed) return null;
+    if (!ServerRestart.hasSupervisor(config, launcher.managed)) return null;
     // Stop as a SIGTERM would: runMain's listener interrupts the server, so its shutdown path runs.
     return Effect.sync(() => void process.emit("SIGTERM"));
   }),
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+  FeatureRuntime.layer.pipe(
+    Layer.provide(FeatureHostLayers.layerProjects.pipe(Layer.provide(layerPullRequestService))),
+    Layer.provide(layerIssueService),
+    Layer.provide(layerPullRequestService),
+    Layer.provide(ProjectionStoreV2.layer),
+    Layer.tap((context) =>
+      PstackPack.bindFeatureRuntime(Context.get(context, FeatureRuntime.FeatureRuntime)),
+    ),
+  ),
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
@@ -843,7 +896,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerIdleCompactionWorker,
   layerStorageCleanup,
   DatabaseStorage.layer.pipe(
-    Layer.provide(ProjectionMaintenance.layer),
+    Layer.provide(RuntimeLayer.layerProjectionMaintenanceProvided),
     Layer.provide(layerServerRestart),
   ),
   layerThreadPullRequestWorker,
@@ -886,12 +939,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(ModelEvaluationSubagentRefresh.layer)),
-  CodeIndexReactor.layer.pipe(
-    Layer.provide(layerStorageCleanup),
-    Layer.provide(ProjectionStoreV2.layer),
-    Layer.provide(ProjectStore.layer),
-    Layer.provide(layerServerSettings),
-  ),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
@@ -956,6 +1003,26 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       ),
     ),
     Layer.provideMerge(SecretCheck.layer),
+    Layer.provideMerge(
+      Layer.unwrap(
+        Effect.map(
+          Effect.all([ServerConfig.ServerConfig, PeekabooAccess.PeekabooAccess]),
+          ([{ stateDir, providerActivation, featureActivation }, access]) =>
+            PluginCatalog.layer(stateDir, {
+              companionDisabled: access.companionDisabled,
+              provider: providerActivation,
+              feature: featureActivation,
+            }).pipe(
+              Layer.provideMerge(
+                Layer.merge(
+                  ProviderPluginInstaller.layer(stateDir),
+                  FeaturePluginInstaller.layer(stateDir),
+                ),
+              ),
+            ),
+        ),
+      ),
+    ),
     // Above the settings it writes when a theme is applied.
     Layer.provideMerge(Layer.merge(EnvironmentTheme.layer, HomeWidgets.layer)),
     Layer.provideMerge(layerServerSettings),
@@ -982,7 +1049,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(SecretResolver.layer.pipe(Layer.provide(layerServerSettings))),
     // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
     // reference, so the runtime layer shares it.
-    Layer.provideMerge(ProviderInstallationGate.layer),
+    // The adapters ask the host whether the pstack plugin replaces a harness's own install.
+    Layer.provideMerge(Layer.merge(ProviderInstallationGate.layer, PstackFeatureHost.layer)),
     // Provider hydration builds the Claude runner, which reports agents to the same scanner the
     // terminal and preview layers share.
     Layer.provideMerge(layerPortScanner),
@@ -998,6 +1066,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   );
 
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
+  // One registry for the approval broker, the browser host and the preview tools.
+  Layer.provideMerge(BrowserCredentialTargets.layer),
   Layer.provideMerge(layerPtyAdapter),
   Layer.provideMerge(AcpRegistrySupport.layerFromHost.pipe(Layer.provide(ProviderHostLive.layer))),
   Layer.provideMerge(
@@ -1026,6 +1096,8 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(Layer.mergeAll(NativeAppIconResolver.layer, layerProjectFaviconResolver)),
   Layer.provideMerge(layerRepositoryIdentityResolver),
   Layer.provideMerge(CodexManagedTokenBroker.layer),
+  Layer.provideMerge(FeatureHostLayers.layerEvents.pipe(Layer.provide(layerPersistence))),
+  Layer.provideMerge(PeekabooAccess.layer),
   Layer.provideMerge(layerServerEnvironment),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(
@@ -1043,14 +1115,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerCodeIntelligence = Layer.mergeAll(
-  CodeIntelligence.layer.pipe(
-    Layer.provide(GitVcsDriver.layerVcs),
-    // Layers memoize by reference, so this is the same settings instance the server uses.
-    Layer.provide(layerServerSettings),
-  ),
-  FileHistory.layer,
-).pipe(
+const layerCodeIntelligence = Layer.mergeAll(CodeIntelligence.layer, FileHistory.layer).pipe(
   Layer.provideMerge(Layer.mergeAll(ProjectStore.layer, ProjectionStoreV2.layer, layerWorkspace)),
 );
 
@@ -1111,6 +1176,7 @@ const layerMakeRoutes = Layer.mergeAll(
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
+    FeaturePreviewHttp.layer,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
@@ -1200,7 +1266,12 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
-  Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
+  Layer.provide(
+    Layer.merge(
+      ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate)),
+      ServerRestart.layer.pipe(Layer.provide(layerServerRestart)),
+    ),
+  ),
   Layer.provide(ProviderMaintenanceRunner.layer),
   Layer.provide(layerCommandReadiness),
   Layer.provide(ServerHttp.layerBrowserApiCors),
@@ -1259,8 +1330,16 @@ const layerMakeServer = Layer.unwrap(
       Effect.gen(function* () {
         const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
         const receiver = yield* DesktopTelemetryReceiver.DesktopTelemetryReceiver;
+        const plugins = yield* Effect.serviceOption(ProviderPluginSource.ProviderPluginSource);
         yield* startup.awaitCommandReady.pipe(
-          Effect.andThen(receiver.announceServerReady),
+          Effect.andThen(
+            receiver.announceServerReady(
+              Option.match(plugins, {
+                onNone: () => [],
+                onSome: ({ waiting }) => waiting.map(({ pluginId }) => pluginId),
+              }),
+            ),
+          ),
           Effect.ignore,
           Effect.forkScoped,
         );
@@ -1608,6 +1687,8 @@ const layerMakeServer = Layer.unwrap(
       Layer.provide(layerApplicationObservability),
       Layer.provideMerge(FetchHttpClient.layer),
       Layer.provide(VcsProcess.layer),
+      Layer.provide(ProviderPluginSource.layer),
+      Layer.provide(FeatureRuntime.layerInstalled),
       Layer.provideMerge(AgentScopeLive.layer),
       Layer.provideMerge(layerPlatformServices),
       Layer.provideMerge(FeatureFlags.layer),

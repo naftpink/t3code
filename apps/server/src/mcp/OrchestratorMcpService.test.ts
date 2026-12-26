@@ -1,14 +1,16 @@
 import * as ModelEvaluations from "../modelEvaluations/ModelEvaluations.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../provider/ClaudeModelCatalog.ts";
-import { parseModelsFile, resolveRoles } from "../pstack/pstackModels.ts";
+import { resolveModelRoles } from "../provider/modelRoles.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it } from "effect-rstest";
 import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   ContextTransferId,
   EnvironmentId,
+  type BrowserCredentialBinding,
+  SECRET_REQUEST_UNSAVED_NOTE,
   EventId,
   type ExecutionEnvironmentDescriptor,
   GitCommandError,
@@ -21,12 +23,14 @@ import {
   type OrchestratorMcpCapabilitiesResult,
   type Project,
   OrchestratorMcpTarget,
+  OrchestrationV2DomainEventJson,
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
+  OrchestrationV2SubagentJson,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadShellSnapshot,
   type ScheduledTask,
@@ -91,14 +95,17 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { ThreadPolicyDelegationRefusal } from "../plugins/ThreadPolicyRegistry.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as PstackFeatureHost from "../pstack/PstackFeatureHost.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BrowserCredentialTargets from "../preview/BrowserCredentialTargets.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
@@ -313,6 +320,28 @@ const subagentUpdatedEvent = (
     occurredAt: EPOCH,
     payload,
   },
+});
+
+const decodeSubagentRow = Schema.decodeUnknownSync(
+  Schema.fromJsonString(OrchestrationV2SubagentJson),
+);
+const decodeDomainEvent = Schema.decodeUnknownSync(OrchestrationV2DomainEventJson);
+
+it("decodes stored subagent rows and events from before model roles", () => {
+  const task = makeSubagent({
+    id: NodeId.make("node:old-task"),
+    threadId: ThreadId.make("thread:old-parent"),
+  });
+  const timestamp = "2026-10-18T00:00:00.000Z";
+  const row = { ...task, updatedAt: timestamp };
+  assert.notProperty(decodeSubagentRow(JSON.stringify(row)), "modelRole");
+  const event = decodeDomainEvent({
+    ...subagentUpdatedEvent(1, task).event,
+    occurredAt: timestamp,
+    payload: row,
+  });
+  assert.equal(event.type, "subagent.updated");
+  assert.notProperty(event.payload, "modelRole");
 });
 
 const runCreatedEvent = (
@@ -1604,7 +1633,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       });
       assert.equal(outcome.code, "runtime_mode_escalation_denied");
       assert.isFalse(outcome.stoppedBelow);
-      assert.deepInclude(outcome.dispatched[0], { type: "thread.stop", stopDelegatedTasks: false });
+      assert.deepInclude(outcome.dispatched[0], { type: "thread.stop" });
+      assert.notProperty(outcome.dispatched[0]!, "stopDelegatedTasks");
     }),
   );
 });
@@ -2056,6 +2086,138 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           }),
         ),
       );
+    }),
+  );
+
+  it.effect("browser secret cards use the captured destination and reject alternate delivery", () =>
+    Effect.gen(function* () {
+      if (scope.thread === undefined)
+        throw new Error("The browser fixture requires a thread caller.");
+      const browserScope = {
+        ...scope,
+        thread: scope.thread,
+        capabilities: new Set(["orchestration", "preview"] as const),
+      };
+      const binding: BrowserCredentialBinding = {
+        version: 1,
+        useId: "captured-field",
+        environmentId: scope.environmentId,
+        threadId: parentThreadId,
+        executionHostId: "host",
+        adapterId: "server-browser",
+        browserSessionId: "native-session",
+        sessionGeneration: 1,
+        profileId: "profile",
+        tabId: "tab",
+        tabIncarnation: "incarnation",
+        frameId: "frame",
+        documentId: "document",
+        fieldId: "field",
+        origin: "https://account.example.test",
+        formActionOrigin: "https://account.example.test",
+        fieldName: "Password",
+        fieldType: "password",
+      };
+      let card:
+        | Extract<OrchestrationV2ServerCommand, { type: "secret_request.record" }>
+        | undefined;
+      let boundCard: string | undefined;
+      let cancelled = false;
+      let fieldEnded = false;
+      const targets = Layer.effect(
+        BrowserCredentialTargets.BrowserCredentialTargets,
+        Effect.map(BrowserCredentialTargets.make(scope.environmentId), (real) => ({
+          ...real,
+          bindRequest: (caller, useId, requestId) =>
+            Effect.sync(() => {
+              assert.deepEqual(caller, browserScope);
+              assert.equal(useId, binding.useId);
+              boundCard = requestId;
+              return binding;
+            }),
+          awaitEnd: () => (fieldEnded ? Effect.succeed("revoked" as const) : Effect.never),
+          cancel: (_caller, useId) =>
+            Effect.sync(() => {
+              assert.equal(useId, binding.useId);
+              cancelled = true;
+            }),
+        })),
+      ).pipe(Layer.provide(NodeCrypto.layer));
+      const dependencies = layerOrchestratorMcp({
+        wrapThreads: (real) => ({
+          ...real,
+          getThreadRecords: () =>
+            Effect.sync(
+              () =>
+                ({
+                  ...parentProjection([]),
+                  turnItems:
+                    card === undefined
+                      ? []
+                      : [
+                          {
+                            ...card,
+                            type: "secret_request",
+                            id: card.turnItemId,
+                            secretStatus: fieldEnded ? card.secretStatus : "declined",
+                          },
+                        ],
+                }) as never,
+            ),
+          dispatch: (command) => {
+            if (command.type !== "secret_request.record") return Effect.die("Unexpected command");
+            return Effect.sync(() => {
+              card = command;
+              return emptyDispatchResult;
+            });
+          },
+        }),
+      }).pipe(Layer.provide(targets));
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const input = {
+          label: "Password",
+          reason: "Fill the selected account field.",
+          browserUseId: binding.useId,
+        };
+        assert.equal(
+          (yield* service.requestSecret(browserScope, {
+            ...input,
+            url: "https://unrelated.example.test",
+            clientRequestId: "field",
+          })).status,
+          "declined",
+        );
+        // The first card's answer is for its own field. Another field must not even be bound to it.
+        for (const browserUseId of ["another-field", undefined]) {
+          const reused = yield* service
+            .requestSecret(browserScope, { ...input, browserUseId, clientRequestId: "field" })
+            .pipe(Effect.flip);
+          assert.include(reused.message, "already used for a different request");
+        }
+        assert.equal(card?.turnItemId, boundCard);
+        assert.deepEqual(card?.browserUse, binding);
+        assert.equal(card?.url, binding.origin);
+        assert.isTrue(cancelled);
+        fieldEnded = true;
+        assert.deepEqual(yield* service.requestSecret(browserScope, input), {
+          status: "cancelled",
+          note: SECRET_REQUEST_UNSAVED_NOTE.browser_field_ended,
+        });
+        assert.include(card, { secretStatus: "cancelled", secretEnd: "revoked" });
+        for (const alternate of [{ delivery: "file" as const }, { value: "synthetic-secret" }]) {
+          assert.equal(
+            (yield* service
+              .requestSecret(browserScope, { ...input, ...alternate })
+              .pipe(Effect.flip)).code,
+            "invalid_request",
+          );
+        }
+        assert.equal(
+          (yield* service.requestSecret(scope, input).pipe(Effect.flip)).code,
+          "invalid_request",
+        );
+      }).pipe(Effect.provide(dependencies));
     }),
   );
 
@@ -2803,6 +2965,119 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
+  it.effect("rechecks the model the user chose for a role against the caller's workspace", () =>
+    Effect.gen(function* () {
+      const model = "workspace-review-model";
+      const role = "acme/review/architect";
+      const worktreePath = "/work/role-workspace";
+      const modelSelection = { instanceId: codexInstanceId, model };
+      const provider = providerSnapshot({
+        instanceId: codexInstanceId,
+        driver: ProviderDriverKind.make("codex"),
+        model: "gpt-5.4",
+      });
+      const task = makeSubagent({ id: taskId, threadId: parentThreadId, childThreadId, model });
+      const commands: Array<OrchestrationV2ServerCommand> = [];
+      const scans: Array<{ cwd: string; fresh?: boolean }> = [];
+      const binding: PstackFeatureHost.PstackFeatureBinding = {
+        environmentId: scope.environmentId,
+        anyProject: Effect.succeed(projectId),
+        firstProject: Stream.empty,
+        runtime: {
+          catalog: [
+            {
+              pluginId: "acme/review",
+              releaseId: "test",
+              hostApiVersion: "test",
+              available: true,
+              operations: [],
+              modelRoles: [
+                {
+                  localId: "architect",
+                  title: "Architect",
+                  kind: "pool",
+                  defaults: [{ kind: "auto" }],
+                },
+              ],
+            },
+          ],
+          catalogChanges: Stream.empty,
+          invoke: () => Effect.die("No feature operations in this test"),
+        },
+      };
+      const layerHost = Layer.succeed(PstackFeatureHost.PstackFeatureHost, {
+        bound: Effect.succeed(binding),
+        current: () => binding,
+        bind: () => Effect.void,
+      });
+      const layerService = layerOrchestratorMcp({
+        providers: [provider],
+        adapterInstanceIds: [codexInstanceId],
+        settings: { pluginModelRoles: { [role]: [{ kind: "model", selection: modelSelection }] } },
+        wrapProviderRegistry: (real) =>
+          ProviderRegistry.ProviderRegistry.of({
+            ...real,
+            getProviders: Effect.sync(() => [
+              {
+                ...provider,
+                workspaceSnapshots: [
+                  {
+                    cwd: worktreePath,
+                    checkedAt: provider.checkedAt,
+                    slashCommands: [],
+                    skills: [],
+                    models: scans.some(({ fresh }) => fresh === true)
+                      ? [{ slug: model, name: model, isCustom: true, capabilities: null }]
+                      : provider.models,
+                  },
+                ],
+              },
+            ]),
+            refreshWorkspaceSnapshot: ({ cwd, fresh }) =>
+              Effect.sync(() => {
+                scans.push({ cwd, ...(fresh === undefined ? {} : { fresh }) });
+                return [provider];
+              }),
+          }),
+        wrapThreads: (real) =>
+          ThreadManagementService.ThreadManagementService.of({
+            ...real,
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: (threadId) =>
+              Effect.sync(() => {
+                if (threadId === childThreadId) {
+                  return {
+                    ...childProjection,
+                    thread: { ...childProjection.thread, modelSelection },
+                  };
+                }
+                const parent = parentProjection(commands.length === 0 ? [] : [task]);
+                return { ...parent, thread: { ...parent.thread, worktreePath } };
+              }),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return { sequence: 1, storedEvents: [subagentUpdatedEvent(1, task)] };
+              }),
+          }),
+      }).pipe(Layer.provide(layerHost));
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* service.delegateTask(scope, {
+          task: "Review the change.",
+          target: { role },
+          mode: "async",
+        });
+        assert.deepEqual(scans, [{ cwd: worktreePath, fresh: true }]);
+        assert.deepInclude(commands[0], {
+          type: "delegated_task.request",
+          modelSelection,
+          modelRole: { id: role, seat: 1 },
+        });
+      }).pipe(Effect.provide(layerService));
+    }),
+  );
+
   it.effect("re-probes a signed-out provider before reporting it unable to run a child task", () =>
     Effect.gen(function* () {
       const piInstanceId = ProviderInstanceId.make("pi");
@@ -3149,6 +3424,173 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                       storedEvents: [subagentUpdatedEvent(1, task)],
                     }),
                   ),
+              }),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("a thread policy refuses a delegated task before its child or checkout exists", () =>
+    Effect.gen(function* () {
+      const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+      const asked = yield* Ref.make<ReadonlyArray<unknown>>([]);
+      const gitReads = yield* Ref.make(0);
+      const highEffort = [{ id: "reasoningEffort", value: "high" }];
+
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const refused = yield* service
+          .delegateTask(scope, {
+            task: "Secret plan: rewrite the billing module.",
+            title: "Billing rewrite",
+            isolation: "worktree",
+            mode: "async",
+            clientRequestId: "delegate-policy-refused",
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused.code, "delegation_denied");
+        assert.include(refused.message, "Use gpt-5.4 at low effort.");
+        assert.include(refused.message, "No task was created.");
+        assert.isEmpty(yield* Ref.get(dispatched));
+        assert.equal(yield* Ref.get(gitReads), 0);
+        const requests = yield* Ref.get(asked);
+        assert.deepEqual(requests, [
+          {
+            policy: "thread",
+            request: {
+              phase: "before-delegation",
+              route: "local",
+              caller: { environmentId: scope.environmentId, threadId: parentThreadId, projectId },
+              project: { environmentId: scope.environmentId, projectId },
+              requested: {},
+              // The child would inherit the caller's high effort, so the policy sees it.
+              resolved: {
+                providerInstanceId: codexInstanceId,
+                model: "gpt-5.4",
+                options: highEffort,
+              },
+            },
+          },
+        ]);
+        assert.notInclude(JSON.stringify(requests), "Secret plan");
+        assert.notInclude(JSON.stringify(requests), "Billing rewrite");
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorMcp({
+            providers: [
+              providerSnapshot({
+                instanceId: codexInstanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+                optionValues: ["low", "high"],
+              }),
+            ],
+            adapterInstanceIds: [codexInstanceId],
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                hasReceipt: () => Effect.succeed(false),
+                getThreadRecords: () =>
+                  Effect.succeed(
+                    parentProjection([], {
+                      instanceId: codexInstanceId,
+                      model: "gpt-5.4",
+                      options: highEffort,
+                    }),
+                  ),
+                admitDelegation: ({ policy, request }) =>
+                  Ref.update(asked, (all) => [...all, { policy: policy.type, request }]).pipe(
+                    Effect.andThen(
+                      Effect.fail(
+                        new ThreadPolicyDelegationRefusal({
+                          policy: "example/budget",
+                          reason: "denied",
+                          detail: "Use gpt-5.4 at low effort.",
+                        }),
+                      ),
+                    ),
+                  ),
+                dispatch: (command) =>
+                  Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                    Effect.andThen(Effect.die("A refused delegation must not dispatch.")),
+                  ),
+              }),
+            wrapGit: (real) =>
+              GitVcsDriver.GitVcsDriver.of({
+                ...real,
+                resolveCommit: (input) =>
+                  Ref.update(gitReads, (count) => count + 1).pipe(
+                    Effect.andThen(real.resolveCommit(input)),
+                  ),
+              }),
+            wrapThreadLaunch: (real) =>
+              ThreadLaunchService.ThreadLaunchService.of({
+                ...real,
+                isNonGitProject: () => Effect.succeed(false),
+              }),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("a retry of an accepted delegation replays without asking the policy again", () =>
+    Effect.gen(function* () {
+      const asked = yield* Ref.make(0);
+      const task = makeSubagent({
+        id: taskId,
+        threadId: parentThreadId,
+        runId: parentRunId,
+        parentNodeId,
+        providerInstanceId: codexInstanceId,
+        childThreadId,
+        prompt: "Summarize the diff.",
+        model: "gpt-5.4",
+        status: "running",
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.delegateTask(scope, {
+          task: "Summarize the diff.",
+          mode: "async",
+          clientRequestId: "delegate-policy-replayed",
+        });
+        assert.equal(result.taskId, taskId);
+        assert.equal(yield* Ref.get(asked), 0);
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorMcp({
+            providers: [
+              providerSnapshot({
+                instanceId: codexInstanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+            ],
+            adapterInstanceIds: [codexInstanceId],
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                hasReceipt: () => Effect.succeed(true),
+                getThreadRecords: (threadId) =>
+                  Effect.succeed(
+                    threadId === parentThreadId ? parentProjection([task]) : childProjection,
+                  ),
+                admitDelegation: () =>
+                  Ref.update(asked, (count) => count + 1).pipe(
+                    Effect.andThen(
+                      Effect.fail(
+                        new ThreadPolicyDelegationRefusal({
+                          policy: "example/budget",
+                          reason: "denied",
+                        }),
+                      ),
+                    ),
+                  ),
+                dispatch: () =>
+                  Effect.succeed({ sequence: 1, storedEvents: [subagentUpdatedEvent(1, task)] }),
               }),
           }),
         ),
@@ -4711,28 +5153,31 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             ],
           },
         ];
-        const resolved = resolveRoles({
-          settings: DEFAULT_SERVER_SETTINGS,
-          file:
-            driver === "codex"
-              ? parseModelsFile(
-                  "architect runners: claudeAgent/claude-opus-5-5 effort=xhigh, codex/gpt-6-astra reasoningEffort=high",
-                )
-              : undefined,
-          defaults: [
+        const [resolved] = resolveModelRoles(
+          [
             {
-              label: "architect runners",
-              kind: "panel",
-              defaults: [
-                { kind: "model", model: "claude-opus-5-5", effort: "xhigh" },
-                { kind: "model", model: "gpt-6-astra", effort: "high" },
+              pluginId: "t3/pstack",
+              available: true,
+              modelRoles: [
+                {
+                  localId: "architect-runners",
+                  title: "Architect runners",
+                  kind: "panel",
+                  defaults: [
+                    { kind: "model", model: "claude-opus-5-5", effort: "xhigh" },
+                    { kind: "model", model: "gpt-6-astra", effort: "high" },
+                  ],
+                },
               ],
             },
           ],
-          providers,
-          capableInstanceIds: new Set(providers.map((provider) => provider.instanceId)),
-        });
-        assert.deepEqual(resolved.diagnostics, []);
+          {
+            settings: DEFAULT_SERVER_SETTINGS,
+            providers,
+            capableInstanceIds: new Set(providers.map((provider) => provider.instanceId)),
+          },
+        );
+        assert.isDefined(resolved);
         const results: unknown[][] = [];
         for (const inherited of [
           {
@@ -4750,10 +5195,14 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           },
         ]) {
           const selections: unknown[] = [];
-          for (const seat of resolved.roles[0]!.seats) {
-            assert.equal(seat.kind, "target");
-            if (seat.kind !== "target") continue;
-            const target = seat.target;
+          for (const seat of resolved.seats) {
+            assert.equal(seat.kind, "model");
+            if (seat.kind !== "model") continue;
+            const target = {
+              providerInstanceId: seat.selection.instanceId,
+              model: seat.selection.model,
+              options: seat.selection.options,
+            };
             const commands: unknown[] = [];
             const task = makeSubagent({
               id: taskId,
@@ -5728,6 +6177,74 @@ describe("OrchestratorMcpService thread stop", () => {
           });
           yield* worker.drain();
           assert.equal(sent.status, "queued");
+          // A person's queued message outlives the task even after the parent rewrites it.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("person-queued"),
+            threadId: childThreadId,
+            messageId: MessageId.make("message:person-queued"),
+            text: "Then tell me",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const persons = (yield* orchestrator.getThreadProjection(childThreadId)).runs.at(-1)!;
+          yield* orchestrator.dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make("parent-edits-person-queued"),
+            threadId: childThreadId,
+            runId: persons.id,
+            text: "Then tell the user",
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: parentThreadId,
+          });
+          // So does the parent's own follow-up once a person rewrites it.
+          const followUp = yield* service.sendToThread(owner, {
+            threadId: childThreadId,
+            message: "Check the disk too",
+            mode: "queue",
+            clientRequestId: "queue-second-follow-up",
+          });
+          yield* orchestrator.dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make("person-edits-follow-up"),
+            threadId: childThreadId,
+            runId: followUp.runId!,
+            text: "Check only the disk",
+            createdBy: "user",
+            creationSource: "web",
+          });
+          // A follow-up to a finished child is a task of its own, so cancelling reaches it by task.
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const edited = (yield* orchestrator.getThreadProjection(childThreadId)).runs.at(-1)!;
+          assert.equal(edited.id, followUp.runId);
+          yield* projections.apply({
+            id: EventId.make("event:follow-up-task"),
+            type: "run.updated",
+            threadId: childThreadId,
+            runId: edited.id,
+            occurredAt: edited.requestedAt,
+            payload: { ...edited, delegatedTaskId: task.id },
+          });
+          // A newer follow-up of the same task that nobody edited is the run task_cancel targets.
+          const newest = yield* service.sendToThread(owner, {
+            threadId: childThreadId,
+            message: "And the network",
+            mode: "queue",
+            clientRequestId: "queue-third-follow-up",
+          });
+          const newestRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs.at(-1)!;
+          assert.equal(newestRun.id, newest.runId);
+          yield* projections.apply({
+            id: EventId.make("event:newest-follow-up-task"),
+            type: "run.updated",
+            threadId: childThreadId,
+            runId: newestRun.id,
+            occurredAt: newestRun.requestedAt,
+            payload: { ...newestRun, delegatedTaskId: task.id },
+          });
           const cancelled = yield* service.cancelTask(owner, {
             taskId: task.id,
             clientRequestId: "cancel-task",
@@ -5740,7 +6257,16 @@ describe("OrchestratorMcpService thread stop", () => {
             "interrupted",
           );
           assert.equal(childAfter.runs.find((run) => run.id === sent.runId)?.status, "cancelled");
-          assert.isFalse(Orchestrator.threadHasUnfinishedWork(childAfter));
+          const kept = [persons.id, followUp.runId];
+          for (const id of kept)
+            assert.equal(childAfter.runs.find((run) => run.id === id)?.status, "queued");
+          assert.equal(childAfter.runs.find((run) => run.id === newest.runId)?.status, "cancelled");
+          // The kept follow-up must not report to the cancelled task when it runs later.
+          assert.isUndefined(
+            childAfter.runs.find((run) => run.id === followUp.runId)?.delegatedTaskId,
+          );
+          const runs = childAfter.runs.filter((run) => !kept.includes(run.id));
+          assert.isFalse(Orchestrator.threadHasUnfinishedWork({ ...childAfter, runs }));
         }).pipe(Effect.provide(layerTest));
       }),
   );

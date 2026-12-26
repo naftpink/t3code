@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { createPackageWithOptions, extractFile } from "@electron/asar";
-import { assert, it } from "@effect/vitest";
+import { assert, it } from "effect-rstest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as FileSystem from "effect/FileSystem";
 import * as Cause from "effect/Cause";
@@ -12,6 +12,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 
@@ -22,11 +24,9 @@ import {
   readWorkspaceConfig,
   createBuildConfig,
   DESKTOP_FILE_EXCLUSIONS,
-  DESKTOP_EXTRA_RESOURCES,
-  stageDesktopServerDist,
-  prunePackagedPstackTestFixtures,
   packWindowsServerAsar,
   pruneOnnxBindings,
+  finalizeDesktopBuildArtifacts,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
@@ -53,8 +53,7 @@ import {
   ReleasePackageManifestError,
   releasePackageFiles,
 } from "./update-release-package-versions.ts";
-import { stagePstackPack } from "./lib/pstack-build.ts";
-import { pstackPackEntries } from "@t3tools/pstack";
+import { LocalMacSigningInputError } from "./lib/local-mac-signing.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
@@ -96,11 +95,13 @@ const makeLinuxCliArchiveFixture = Effect.fn("test.makeLinuxCliArchiveFixture")(
   return path.join(input.root, archiveName);
 });
 
+const encodeFixtureCacheManifest = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const WINDOWS_PAYLOAD_FIXTURE_VERSION = "1.2.3";
 
 const makeWindowsPayloadFixture = Effect.fn("test.makeWindowsPayloadFixture")(function* (input: {
   readonly copyUnpackedNatives: boolean;
   readonly serverEntrySource?: string;
+  readonly extraServerModules?: number;
   readonly wslRuntime?: "valid" | "loose-server-tree" | "missing-pty" | "bad-digest";
   readonly targetArch?: "x64" | "arm64";
   readonly ptyPrebuildArch?: "x64" | "arm64";
@@ -117,6 +118,12 @@ const makeWindowsPayloadFixture = Effect.fn("test.makeWindowsPayloadFixture")(fu
   yield* fs.makeDirectory(path.dirname(nativePath), { recursive: true });
   yield* fs.writeFileString(serverEntryPath, input.serverEntrySource ?? "console.log('server');\n");
   yield* fs.writeFileString(nativePath, "MZ native-binary");
+  for (let index = 0; index < (input.extraServerModules ?? 0); index++) {
+    yield* fs.writeFileString(
+      path.join(path.dirname(serverEntryPath), `warmed-${String(index)}.mjs`),
+      "export const warmed = true;\n",
+    );
+  }
 
   const generatedAsarPath = path.join(tempDir, WINDOWS_SERVER_ASAR_RESOURCE);
   yield* packWindowsServerAsar({ sourceDir, asarPath: generatedAsarPath, arch: "x64" });
@@ -205,6 +212,84 @@ const makePackagedAppFixture = Effect.fn("test.makePackagedAppFixture")(function
   return { stageDistDir } as const;
 });
 
+const LOCAL_MAC_FINGERPRINT = "0123456789ABCDEF0123456789ABCDEF01234567";
+const LOCAL_MAC_APP_ID = "com.example.t3code";
+
+const runLocalMacArtifactFinalization = Effect.fn("test.runLocalMacArtifactFinalization")(
+  function* (input: {
+    readonly fingerprint?: string;
+    readonly signed?: boolean;
+    readonly platform?: "mac" | "linux";
+    readonly target?: string;
+    readonly appId?: string | null;
+    readonly plistId?: string;
+    readonly failCommand?: number;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-local-mac-signing-" });
+    const stageDistDir = path.join(root, "stage");
+    const app = path.join(stageDistDir, "mac-arm64", "T3 Code.app");
+    const outputDir = path.join(root, "output");
+    yield* fs.makeDirectory(app, { recursive: true });
+    yield* fs.writeFileString(path.join(stageDistDir, "artifact.txt"), "built");
+
+    const calls: Array<ReadonlyArray<string>> = [];
+    const spawner = ChildProcessSpawner.make((command) => {
+      if (!ChildProcess.isStandardCommand(command)) return Effect.die("Unexpected pipeline");
+      const code = ChildProcessSpawner.ExitCode(calls.length === input.failCommand ? 1 : 0);
+      calls.push([command.command, ...command.args.map(String)]);
+      const stdout =
+        command.command === "/usr/bin/plutil"
+          ? Stream.make(new TextEncoder().encode((input.plistId ?? LOCAL_MAC_APP_ID) + "\n"))
+          : Stream.empty;
+      return Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(code),
+          exitStatus: Effect.succeed({ _tag: "Exited", code }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout,
+          stderr: Stream.empty,
+          all: stdout,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      );
+    });
+
+    const result = yield* finalizeDesktopBuildArtifacts(
+      stageDistDir,
+      {
+        outputDir,
+        platform: input.platform ?? "mac",
+        signed: input.signed ?? false,
+        target: input.target ?? "dir",
+      },
+      input.appId === undefined ? LOCAL_MAC_APP_ID : input.appId,
+    ).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env:
+              input.fingerprint === undefined
+                ? {}
+                : { T3CODE_LOCAL_MAC_SIGNING_IDENTITY: input.fingerprint },
+          }),
+        ),
+      ),
+      Effect.result,
+    );
+
+    return { app, calls, result, copied: yield* fs.exists(path.join(outputDir, "artifact.txt")) };
+  },
+  Effect.scoped,
+);
+
 const elfHeader = (machine: number) => {
   const header = new Uint8Array(64);
   header.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
@@ -241,80 +326,6 @@ const makeLinuxPackagedAppFixture = Effect.fn("test.makeLinuxPackagedAppFixture"
 );
 
 it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
-  it.effect.each(["mac", "linux", "win"] as const)(
-    "stages pstack at the extraResources source on %s",
-    (platform) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pstack-stage-" });
-        const serverDistDir = path.join(root, "dist");
-        const stageAppDir = path.join(root, "app");
-        const files = [
-          "pack.json",
-          "content/.gitignore",
-          "content/roles.json",
-          "content/skills/poteto-mode/scripts/bun.lock",
-        ];
-        const testFixture = "content/skills/statechart/scripts/test/corpus/Counter/chart.mmd";
-        const testFixturePath = path.join(serverDistDir, "pstack", testFixture);
-        yield* fs.makeDirectory(path.dirname(testFixturePath), { recursive: true });
-        yield* fs.writeFileString(testFixturePath, "test-only fixture");
-        for (const file of files) {
-          const source = path.join(serverDistDir, "pstack", file);
-          yield* fs.makeDirectory(path.dirname(source), { recursive: true });
-          yield* fs.writeFileString(source, file);
-        }
-        yield* fs.writeFileString(path.join(serverDistDir, "bin.mjs"), "server");
-        yield* stageDesktopServerDist({ platform, serverDistDir, stageAppDir });
-        const packagedFixture = path.join(stageAppDir, "apps/server/dist/pstack", testFixture);
-        assert.isFalse(yield* fs.exists(packagedFixture));
-        assert.isTrue(yield* fs.exists(testFixturePath));
-        for (const file of files) {
-          assert.equal(
-            yield* fs.readFileString(path.join(stageAppDir, "apps/server/dist/pstack", file)),
-            file,
-          );
-        }
-        assert.equal(
-          yield* fs.exists(path.join(stageAppDir, "apps/server/dist/bin.mjs")),
-          platform !== "win",
-        );
-      }).pipe(Effect.scoped),
-  );
-
-  it.effect.each(["mac", "linux", "win"] as const)(
-    "ships pstack outside asar without filtering runtime lockfiles on %s",
-    (platform) =>
-      Effect.gen(function* () {
-        const config = yield* createBuildConfig(
-          platform,
-          "dir",
-          "1.2.3",
-          false,
-          false,
-          undefined,
-          undefined,
-        );
-        const resource = { from: "apps/server/dist/pstack", to: "pstack" };
-        assert.deepInclude(DESKTOP_EXTRA_RESOURCES, resource);
-        assert.deepInclude(config.extraResources as unknown[], resource);
-        for (const file of ["pack.json", "content/skills/poteto-mode/scripts/bun.lock"]) {
-          const packagedPath = `${resource.from}/${file}`;
-          assert.isTrue(
-            DESKTOP_FILE_EXCLUSIONS.some((glob) =>
-              NodePath.matchesGlob(packagedPath, glob.slice(1)),
-            ),
-          );
-          assert.isTrue(
-            WINDOWS_SERVER_ASAR_IGNORE_GLOBS.some((glob) =>
-              NodePath.matchesGlob(packagedPath, glob),
-            ),
-          );
-        }
-      }),
-  );
-
   it.effect(
     "builds web, server and desktop with the resolved version, restores changed manifests and preserves edits to matching ones",
     () =>
@@ -444,6 +455,26 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("stages the index companion outside ASAR only for the requested fixture", () =>
+    Effect.gen(function* () {
+      const build = (env: Record<string, string>) =>
+        createBuildConfig("linux", "AppImage", "0.0.33", false, false, undefined, undefined).pipe(
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+          Effect.map((config) => config.extraResources as Array<{ from: string; to: string }>),
+        );
+      const stock = yield* build({});
+      const fixture = yield* build({ T3CODE_DESKTOP_INDEX_FIXTURE: "true" });
+      assert.isFalse(stock.some(({ to }) => to === "feature-companion"));
+      assert.deepEqual(
+        fixture.filter(({ to }) => to !== "feature-companion"),
+        stock,
+      );
+      const extra = fixture.find(({ to }) => to === "feature-companion");
+      assert.isDefined(extra);
+      assert.equal(NodePath.basename(extra.from), "index-companion");
+    }),
+  );
+
   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>
     Effect.gen(function* () {
       const fuses = (platform: "mac" | "linux" | "win", target: string, signed: boolean) =>
@@ -568,7 +599,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         const nodeModules = path.join(root, "node_modules");
         const destination = path.join(root, "resources/node_modules");
         const store = symlinksSupported ? path.join(root, "store") : nodeModules;
-        for (const basePackage of ["@cursor/sdk", "@colbymchenry/codegraph"]) {
+        for (const basePackage of ["@cursor/sdk"]) {
           yield* fs.makeDirectory(path.join(store, basePackage), { recursive: true });
           if (symlinksSupported) {
             yield* fs.makeDirectory(path.dirname(path.join(nodeModules, basePackage)), {
@@ -585,8 +616,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           "@cursor/sdk-darwin-arm64/vendor/tree-sitter-bash/binding.node",
           "@cursor/sdk-darwin-arm64/package.json",
           "@cursor/sdk-win32-x64/bin/rg.exe",
-          "@colbymchenry/codegraph-darwin-arm64/lib/dist/index.js",
-          "@colbymchenry/codegraph-darwin-arm64/lib/node_modules/web-tree-sitter/package.json",
         ];
         for (const file of files) {
           const source = path.join(store, file);
@@ -861,27 +890,17 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         assert.instanceOf(error, WindowsPackagedPayloadValidationError);
         assert.equal(error.reason, "file-limit-exceeded");
         assert.isAbove(error.fileCount ?? 0, 2);
+        assert.equal(error.payloadPaths?.length, error.fileCount);
+        assert.include(error.message, "resources/resource-monitor/t3-resource-monitor.exe");
+        assert.include(error.message, "resources/server.asar");
       }),
     ),
   );
 
-  it.effect("allows bundled platform packages and pstack within the Windows payload budget", () =>
+  it.effect("allows bundled platform packages within the Windows payload budget", () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const fixture = yield* makeWindowsPayloadFixture({ copyUnpackedNatives: true });
-      const packagedPstackDir = path.join(fixture.packagedAppDir, "resources/pstack");
-      yield* stagePstackPack({
-        sourceRoot: path.join(import.meta.dirname, "../packages/pstack"),
-        outputDir: packagedPstackDir,
-      });
-      yield* prunePackagedPstackTestFixtures(packagedPstackDir);
-      const scriptsDir = path.join(packagedPstackDir, "content/skills/statechart/scripts");
-      assert.isFalse(yield* fs.exists(path.join(scriptsDir, "test")));
-      assert.isTrue(yield* fs.exists(path.join(scriptsDir, "statechart.ts")));
-      for (const { sourcePath } of pstackPackEntries(packagedPstackDir)) {
-        assert.isTrue(yield* fs.exists(sourcePath), sourcePath);
-      }
       yield* stageSelfContainedPlatformPackages(
         path.join(import.meta.dirname, "../apps/server/node_modules"),
         path.join(fixture.packagedAppDir, "resources/node_modules"),
@@ -897,6 +916,94 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       Effect.provideService(HostProcess.Platform, "win32"),
       Effect.provideService(HostProcess.Architecture, "x64"),
     ),
+  );
+
+  it.effect.each([
+    "valid",
+    "unlisted",
+    "missing",
+    "unsafe-module",
+    "unsafe-blob",
+    "absent-module",
+    "wrong-arch",
+    "duplicate-module",
+    "nested",
+    "over-budget",
+  ] as const)(
+    "checks the %s native Windows compile cache before applying the ordinary file budget",
+    (scenario) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixture = yield* makeWindowsPayloadFixture({
+          copyUnpackedNatives: true,
+          extraServerModules: scenario === "valid" ? 127 : 0,
+        });
+        const input = {
+          stageDistDir: fixture.stageDistDir,
+          appExecutableName: fixture.appExecutableName,
+          targetArch: "x64" as const,
+          appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
+        };
+        const baseline = yield* validateWindowsPackagedPayload(input);
+        const validate = validateWindowsPackagedPayload({
+          ...input,
+          fileLimit: baseline.fileCount,
+        });
+        const cache = path.join(fixture.packagedAppDir, "resources", "server-compile-cache");
+        yield* fs.makeDirectory(cache);
+        const entry = { module: "server.asar/apps/server/dist/bin.mjs", file: "12345678" };
+        if (scenario === "unsafe-module") entry.module = "server.asar/apps/server/dist/../bin.mjs";
+        if (scenario === "unsafe-blob") entry.file = "../12345678";
+        if (scenario === "absent-module") entry.module = "server.asar/apps/server/dist/missing.mjs";
+        const warmed = scenario === "valid" ? 128 : 1;
+        const entries = [
+          entry,
+          ...Array.from({ length: warmed - 1 }, (_, index) => ({
+            module: `server.asar/apps/server/dist/warmed-${String(index)}.mjs`,
+            file: (index + 1).toString(16).padStart(8, "0"),
+          })),
+        ];
+        if (scenario === "duplicate-module") entries.push({ ...entry, file: "12345679" });
+        const arch = scenario === "wrong-arch" ? "arm64" : "x64";
+        yield* fs.writeFileString(
+          path.join(cache, "manifest.json"),
+          yield* encodeFixtureCacheManifest({
+            format: 1,
+            runtime: `44.0.0-v24.0.0-win32-${arch}-1`,
+            entries,
+          }),
+        );
+        if (scenario !== "missing") {
+          for (const cached of entries) {
+            const name = scenario === "unsafe-blob" ? "12345678" : cached.file;
+            yield* fs.writeFileString(path.join(cache, name), "fixture bytecode");
+          }
+        }
+        if (scenario === "nested") yield* fs.makeDirectory(path.join(cache, "extra"));
+        if (scenario === "unlisted")
+          yield* fs.writeFileString(path.join(cache, "12345679"), "undeclared");
+        if (scenario === "over-budget")
+          for (let i = 0; i < 128; i++)
+            yield* fs.writeFileString(
+              path.join(cache, i.toString(16).padStart(8, "0")),
+              "overflow",
+            );
+        if (scenario === "valid") {
+          const result = yield* validate;
+          assert.equal(result.fileCount, baseline.fileCount + warmed + 1);
+          yield* fs.writeFileString(path.join(fixture.packagedAppDir, "extra.dat"), "ordinary");
+          const failure = yield* validate.pipe(Effect.flip);
+          assert.instanceOf(failure, WindowsPackagedPayloadValidationError);
+          assert.equal(failure.reason, "file-limit-exceeded");
+        } else {
+          const failure = yield* validate.pipe(Effect.flip);
+          assert.instanceOf(failure, WindowsPackagedPayloadValidationError);
+          assert.equal(failure.reason, "compile-cache-invalid");
+          if (scenario === "over-budget")
+            assert.include(failure.message, "at most 128 bytecode files");
+        }
+      }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "linux")),
   );
 
   it.effect("rejects a sidecar whose extracted server bundle cannot resolve", () =>
@@ -971,6 +1078,106 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         ),
       ),
     ),
+  );
+
+  it.effect.each([
+    { name: "missing opt-in" },
+    { name: "blank opt-in", fingerprint: "  " },
+    { name: "signed build", fingerprint: "invalid", signed: true },
+    { name: "installer target", fingerprint: "invalid", target: "dmg" },
+    { name: "different platform", fingerprint: "invalid", platform: "linux" },
+  ] as const)("copies without local signing for $name", (input) =>
+    Effect.gen(function* () {
+      const { calls, copied } = yield* runLocalMacArtifactFinalization(input);
+      assert.deepEqual(calls, []);
+      assert.isTrue(copied);
+    }),
+  );
+
+  it.effect("checks the bundle ID and verifies the certificate requirement before copying", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { app, calls, copied } = yield* runLocalMacArtifactFinalization({
+        fingerprint: "  " + LOCAL_MAC_FINGERPRINT + "  ",
+      });
+      assert.deepEqual(calls, [
+        [
+          "/usr/bin/plutil",
+          "-extract",
+          "CFBundleIdentifier",
+          "raw",
+          path.join(app, "Contents", "Info.plist"),
+        ],
+        [
+          "/usr/bin/codesign",
+          "--force",
+          "--sign",
+          LOCAL_MAC_FINGERPRINT,
+          "--preserve-metadata=identifier,entitlements,flags,runtime",
+          '-r=designated => identifier "com.example.t3code" and certificate leaf = H"0123456789ABCDEF0123456789ABCDEF01234567"',
+          app,
+        ],
+        [
+          "/usr/bin/codesign",
+          "--verify",
+          "--deep",
+          "--strict",
+          '-R=identifier "com.example.t3code" and certificate leaf = H"0123456789ABCDEF0123456789ABCDEF01234567"',
+          app,
+        ],
+      ]);
+      assert.isTrue(copied);
+    }),
+  );
+
+  it.effect.each([
+    { reason: "invalid-fingerprint", fingerprint: "name of an identity" },
+    { reason: "missing-app-id", appId: null },
+    { reason: "invalid-app-id", appId: 'com.example."unexpected"' },
+  ] as const)("rejects $reason before running any signing commands", ({ reason, ...input }) =>
+    Effect.gen(function* () {
+      const { calls, copied, result } = yield* runLocalMacArtifactFinalization({
+        fingerprint: LOCAL_MAC_FINGERPRINT,
+        ...input,
+      });
+      const error = result._tag === "Failure" ? result.failure : undefined;
+      assert.instanceOf(error, LocalMacSigningInputError);
+      assert.strictEqual(error?.reason, reason);
+      assert.deepEqual(calls, []);
+      assert.isFalse(copied);
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "a different bundle ID",
+      plistId: "com.example.other",
+      count: 1,
+      tag: "LocalMacBundleIdentifierMismatchError",
+    },
+    { name: "a failed plist read", failCommand: 0, count: 1, tag: "LocalMacSigningCommandError" },
+    {
+      name: "a failed signing command",
+      failCommand: 1,
+      count: 2,
+      tag: "LocalMacSigningCommandError",
+    },
+    {
+      name: "a failed signature verification",
+      failCommand: 2,
+      count: 3,
+      tag: "LocalMacSigningCommandError",
+    },
+  ] as const)("stops and leaves output untouched after $name", ({ count, tag, ...input }) =>
+    Effect.gen(function* () {
+      const { calls, copied, result } = yield* runLocalMacArtifactFinalization({
+        fingerprint: LOCAL_MAC_FINGERPRINT,
+        ...input,
+      });
+      assert.strictEqual(result._tag === "Failure" && result.failure._tag, tag);
+      assert.lengthOf(calls, count);
+      assert.isFalse(copied);
+    }),
   );
 
   it.effect("packages the macOS preview's PR bundle as untrusted", () =>

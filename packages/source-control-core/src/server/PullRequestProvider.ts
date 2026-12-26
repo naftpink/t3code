@@ -15,6 +15,7 @@ import type {
   PullRequestCheck,
   PullRequestCheckFailure,
   PullRequestChecks,
+  PullRequestChecksRevisions,
   PullRequestFileViewed,
   PullRequestInvolvement,
   PullRequestLabel,
@@ -29,6 +30,8 @@ import type {
   PullRequestReactionContent,
   PullRequestReviewCommentDraft,
   PullRequestReviewDecision,
+  PullRequestRevisionFileInput,
+  PullRequestRevisionFileResult,
   PullRequestThreadCommentsResult,
   PullRequestReviewVerdict,
   PullRequestReviewerCandidateList,
@@ -103,6 +106,8 @@ export interface ProviderChangeRequest {
   readonly url: string;
   readonly author: PullRequestActor | null;
   readonly headBranch: string;
+  /** Absent when the host's listing does not name the head commit. */
+  readonly headSha?: string | null;
   readonly headRepositoryNameWithOwner?: string | null;
   readonly baseBranch: string;
   readonly state: PullRequestState;
@@ -280,7 +285,6 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   /** When these fields were fetched, if the provider reuses a previous observation. */
   readonly observedAt?: number;
   readonly maintainerCanModify?: boolean;
-  readonly headSha?: string | null;
   readonly body: string;
   readonly changedFiles: number;
   readonly mergedAt: string | null;
@@ -289,6 +293,8 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly closedAt: string | null;
   readonly reviewers: ReadonlyArray<PullRequestActor>;
   readonly checks: ReadonlyArray<ProviderCheck>;
+  /** Only what the reply listing `checks` names; never `headSha` from elsewhere. */
+  readonly checksRevisions?: PullRequestChecksRevisions;
   readonly mergeCapabilities: PullRequestMergeCapabilities;
   readonly viewerPermissions: PullRequestViewerPermissions;
   readonly baseComparison?: PullRequestBaseComparison;
@@ -320,6 +326,13 @@ export interface ProviderDiffSlice {
   readonly omittedFileStats?: ReadonlyArray<PullRequestOmittedFileStat>;
   readonly withheldFilesReadable?: boolean;
 }
+
+export type ProviderReviewedFileInput = ProviderRepositoryRef &
+  Pick<PullRequestRevisionFileInput, "number" | "side" | "commit" | "path">;
+
+export type ProviderReviewedFileResult =
+  | { readonly text: string }
+  | Exclude<PullRequestRevisionFileResult, { readonly text: string }>;
 
 export interface ProviderDiffFileContents {
   readonly oldContents: string;
@@ -568,6 +581,11 @@ export interface PullRequestProviderApi {
       readonly newPath: string;
     },
   ) => Effect.Effect<ProviderDiffFileContents, PullRequestProviderError>;
+
+  /** A changed regular file on the exact side of the current comparison. */
+  readonly getReviewedFile?: (
+    input: ProviderReviewedFileInput,
+  ) => Effect.Effect<ProviderReviewedFileResult, PullRequestProviderError>;
 
   readonly getFilesViewed?: (
     input: ProviderRepositoryRef & { readonly number: number },

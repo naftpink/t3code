@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it } from "effect-rstest";
+import { DesktopBackendBootstrap, type FeatureInstallPointer } from "@t3tools/contracts";
 import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import {
   DESKTOP_READINESS_CHALLENGE_PARAM,
@@ -15,6 +16,8 @@ import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 
@@ -41,7 +44,7 @@ const layerShellEnvironment = (prepared = true) =>
 const layerBackendConfiguration = (prepared = true) =>
   DesktopBackendConfiguration.layer.pipe(
     Layer.provide(layerShellEnvironment(prepared)),
-    Layer.provide(DesktopState.layer),
+    Layer.provideMerge(DesktopState.layer),
   );
 
 const layerServerExposure = Layer.succeed(DesktopServerExposure.DesktopServerExposure, {
@@ -113,6 +116,7 @@ const withHarness = <A, E, R>(
     | DesktopEnvironment.DesktopEnvironment
     | FileSystem.FileSystem
     | DesktopBackendConfiguration.DesktopBackendConfiguration
+    | DesktopState.DesktopState
   >,
   prepared = true,
 ) =>
@@ -228,29 +232,18 @@ const withPackagedWslHarness = <A, E, R>(
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 describe("DesktopBackendConfiguration", () => {
-  it.effect.each(
-    (["darwin", "linux", "win32"] as const).flatMap((platform) =>
-      (["packaged", "missing", "file", "development"] as const).map((source) => ({
-        platform,
-        source,
-      })),
-    ),
-  )(
-    "passes the external pstack source only for a packaged directory ($platform, $source)",
-    ({ platform, source }) =>
+  it.effect.each(["packaged", "development"] as const)(
+    "passes the packaged plugin defaults only from a packaged app (%s)",
+    (source) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pstack-config-" });
-        const sourceRoot = path.join(baseDir, "pstack");
-        if (source === "file") yield* fs.writeFileString(sourceRoot, "not a directory");
-        else if (source !== "missing") yield* fs.makeDirectory(sourceRoot);
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-plugin-defaults-" });
         yield* Effect.gen(function* () {
           const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
           const config = yield* configuration.resolvePrimary;
-          assert.equal(
-            config.env?.T3CODE_PSTACK_SOURCE_ROOT,
-            source === "packaged" ? sourceRoot : undefined,
+          assert.deepEqual(
+            config.bootstrap.packagedPluginDefaults,
+            source === "development" ? undefined : { appPath: "/repo", resourcesPath: baseDir },
           );
         }).pipe(
           Effect.provide(
@@ -261,7 +254,7 @@ describe("DesktopBackendConfiguration", () => {
               Layer.provideMerge(DesktopWslEnvironment.layerTest()),
               Layer.provideMerge(
                 layerEnvironment(baseDir, {
-                  platform,
+                  platform: "darwin",
                   resourcesPath: baseDir,
                   isPackaged: source !== "development",
                   ...(source === "development" ? { devServerUrl: "http://localhost:5173" } : {}),
@@ -279,9 +272,33 @@ describe("DesktopBackendConfiguration", () => {
         const environment = yield* DesktopEnvironment.DesktopEnvironment;
         const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
 
+        const fs = yield* FileSystem.FileSystem;
+        const directory = environment.path.join(environment.stateDir, "feature-artifacts");
+        yield* fs.makeDirectory(directory, { recursive: true });
+        const activation = environment.path.join(directory, "activation.json");
+        const entry = {
+          format: 1 as const,
+          lockSha256: "a".repeat(64),
+          environment: { T3CODE_FEATURE_PLUGINS: '{"format":1,"plugins":[]}' },
+        };
+        const pin = {
+          format: 2,
+          entries: [entry, { ...entry, lockSha256: "b".repeat(64) }],
+        } satisfies FeatureInstallPointer;
+        yield* fs.writeFileString(activation, JSON.stringify({ format: 1, active: pin }));
         const first = yield* configuration.resolvePrimary;
+        yield* fs.remove(activation);
+        const { heldProviderPlugins } = yield* DesktopState.DesktopState;
+        yield* Ref.set(heldProviderPlugins, new Set(["example/provider"]));
         const second = yield* configuration.resolvePrimary;
 
+        assert.deepStrictEqual(first.bootstrap.featureActivation, pin);
+        assert.isUndefined(first.bootstrap.heldProviderPlugins);
+        const bootstrapJson = Schema.fromJsonString(DesktopBackendBootstrap);
+        const encoded = yield* Schema.encodeEffect(bootstrapJson)(second.bootstrap);
+        const decoded = yield* Schema.decodeEffect(bootstrapJson)(encoded);
+        assert.deepStrictEqual(decoded.featureActivation, pin);
+        assert.deepStrictEqual(decoded.heldProviderPlugins, ["example/provider"]);
         assert.equal(first.executablePath, process.execPath);
         assert.deepEqual(first.args.slice(0, 3), [
           "--require",

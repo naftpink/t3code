@@ -27,6 +27,45 @@ their owning server. An unavailable settings target must never fall back to anot
 **All environments** is an explicit bulk edit of currently connected servers, not a durable global
 default or sync promise.
 
+## Browser and secret provider extensions
+
+Federated vault drivers extend the existing secret-provider catalog and `SecretReference` format.
+The server loads the catalog before Settings so it can validate provider configuration before
+hydrating accounts. The catalog reserves provider kinds for their owners even if a release is
+disabled or unavailable. Settings keeps the instance IDs, references, and private configuration on
+the owning server. Clients receive only declared public fields for available drivers and a redacted
+descriptor for unavailable ones. A desktop vault is never an implicit fallback for a remote
+environment. Host authentication and bootstrap credentials are independent of the vault catalog.
+
+Selecting a secret, unlocking a vault and permission to consume a value are separate decisions. The
+host owns approval and delivers a value only to the approved consumer. Plugin code never sees
+approval state, and values stay out of plugin state, transcripts and ordinary RPC. An approval
+belongs to its original request, authenticated grantor and execution lifetime. The broker reads the
+driver afresh outside the thread command lock, so Stop still works, and keeps the approval active
+through the final privileged write. A relevant configuration change invalidates the approval even
+if it is later changed back.
+
+Browser extensions get a [controller](../../packages/plugin-api/src/browser.ts) scoped to the
+current preview tab. The browser host owns the isolated guest and its browser APIs. The controller
+exposes a display URL and a tab lifetime for preview controls. It cannot name a credential
+destination: the host observes the actual origin, profile, tab incarnation, frame, document, and
+field itself. Permission to fill once is bound to that target, the environment, and the current
+control owner. It is checked after approval or vault unlock and again when the browser host executes
+the fill. Navigation, target replacement, a control change, or revocation ends a pending fill, and
+its card closes with it. Embedded frames may navigate: they cannot move a field in the page's own
+document. A form or submit button that points to another site is refused.
+
+Approval to fill authorizes only the fill, and the fill never submits. It sends the page one `input`
+event, because a framework that owns the field would otherwise submit its old value, so page scripts
+can react. The host reports a fill only if the value is still there afterwards. If the browser loses the
+acknowledgement, the outcome is uncertain and another attempt needs a new approval. The agent gets
+status without the credential. The destination page can read a filled value, and so can an agent that
+reads the page: a guarantee against readback would also require redaction in browser observations.
+The broker assumes trusted vault drivers.
+
+See the [pilot limits](../operations/federated-provider-pilot.md#preview-browser-extensions) and
+the [browser and vault design proposal](https://chatgpt.com/space/page_924153ab19408191a044e9794562c481).
+
 ## Durable intent and side effects
 
 Orchestration state is decided as events, and persisted projections are the source of truth once

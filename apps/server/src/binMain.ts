@@ -1,4 +1,9 @@
-import { enableCliCompileCache } from "./cliCompileCache.ts";
+import {
+  enableCliCompileCache,
+  enableServerCompileCache,
+  writeServerCompileCache,
+} from "./cliCompileCache.ts";
+import { isCliOnlyCommand } from "./cliCommandNames.ts";
 
 // Packaged builds load this graph with require(esm): top-level await anywhere in it breaks them.
 // ACP agents spawn `acp-mcp-bridge` per session and `acp-mcp-call` per tool call, so those fast
@@ -20,10 +25,6 @@ export async function runCliCommand() {
   if (command === "__github-cli") {
     const { runAgentGitHubCli } = await import("./sourceControl/agentGitHubCli.ts");
     await runAgentGitHubCli(process.argv[3]!, process.argv.slice(4));
-  } else if (command === "__code-intelligence") {
-    const { hostCodeIntelligenceWorker } =
-      await import("./project/knowledge/codeIntelligenceProcess.ts");
-    hostCodeIntelligenceWorker();
   } else if (command === "__remove-worktree-contents") {
     const { removeWorktreeContents } = await import("./vcs/worktreeContentsWorker.ts");
     removeWorktreeContents(process.argv[3]!);
@@ -51,6 +52,22 @@ export async function runCliCommand() {
     enableCliCompileCache();
     const { runAcpMcpCliFastPath } = await import("./mcp/AcpMcpStdioBridge.ts");
     await runAcpMcpCliFastPath(command, process.argv.slice(3));
+  } else if (command === "__warm-compile-cache") {
+    const { loadUndici } = await import("./outboundHttp.ts");
+    const exitCode = await writeServerCompileCache(
+      import.meta.url,
+      () =>
+        Promise.all([
+          loadUndici(),
+          import("./cli/consoleStdin.ts"),
+          import("./binCli.ts"),
+          import("./cli/serverCommand.ts"),
+          import("./server.ts"),
+        ]),
+      process.argv[3],
+    );
+    // Loaded modules can hold the event loop open.
+    process.exit(exitCode);
   } else if (command === "__shell-open") {
     const { runWindowsShellOpenWorker } = await import("./process/windowsShellOpenWorker.ts");
     runWindowsShellOpenWorker();
@@ -74,7 +91,9 @@ export async function runCliCommand() {
     ]);
     await runCursorSdkWorker(NodeServices.layer);
   } else {
-    enableCliCompileCache();
+    // Anything else starts a server, including `t3 <folder>`.
+    if (isCliOnlyCommand(command)) enableCliCompileCache();
+    else enableServerCompileCache(import.meta.url);
     // Windows desktop launches without stdin; attach before reading, except on fast paths using pipes.
     const { attachConsoleStdin } = await import("./cli/consoleStdin.ts");
     attachConsoleStdin();

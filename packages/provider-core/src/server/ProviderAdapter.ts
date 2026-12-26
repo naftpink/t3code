@@ -39,6 +39,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
@@ -179,8 +180,12 @@ export const ProviderAdapterEvent = Schema.Union([
     runId: RunId,
     messageId: MessageId,
     status: Schema.Literals(["pending", "completed", "cancelled"]),
+    /** Positive evidence that the buffered message was removed without being read. */
+    declined: Schema.optional(Schema.Literal(true)),
     /** Acceptance arrived before the provider emitted the reply to the steer. */
     atPromptStart: Schema.optional(Schema.Literal(true)),
+    /** The session failed before it answered. The host tells the user instead of sending it again. */
+    deliveryUnknown: Schema.optional(Schema.Literal(true)),
   }),
   // Start before the root terminal; clear only after the final covered projection.
   // Consumer lifetime cannot depend on a producer probe that runs ahead of its queue.
@@ -452,6 +457,7 @@ export class ProviderAdapterSteerRunUnsupportedError extends Schema.TaggedError<
   }
 }
 
+/** The steer was provably never sent, so the host runs it as the next turn instead of retrying. */
 export class ProviderAdapterSteerDeclinedError extends Schema.TaggedError<ProviderAdapterSteerDeclinedError>()(
   "ProviderAdapterSteerDeclinedError",
   {
@@ -467,6 +473,8 @@ export class ProviderAdapterSteerRunError extends Schema.TaggedError<ProviderAda
     driver: ProviderDriverKind,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
+    /** Only explicit false permits retry. Missing or true means the provider may have taken it. */
+    deliveryUnknown: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -474,6 +482,17 @@ export class ProviderAdapterSteerRunError extends Schema.TaggedError<ProviderAda
     return `Failed to steer active run ${this.providerTurnId} on ${this.driver} provider thread ${this.providerThreadId}.`;
   }
 }
+
+/** Only positive evidence permits reusing an input. A transport error or missing reply is ambiguous. */
+export const providerInputWasNotSent = (error: unknown): boolean =>
+  Predicate.isTagged(error, "ProviderAdapterSteerDeclinedError") ||
+  Predicate.isTagged(error, "ProviderAdapterSteerRunUnsupportedError") ||
+  (Predicate.isTagged(error, "ProviderAdapterSteerRunError") &&
+    Predicate.hasProperty(error, "deliveryUnknown") &&
+    error.deliveryUnknown === false) ||
+  (Predicate.isTagged(error, "ProviderAdapterTurnStartError") &&
+    Predicate.hasProperty(error, "refusedBeforePrompt") &&
+    error.refusedBeforePrompt === true);
 
 export class ProviderAdapterInterruptError extends Schema.TaggedError<ProviderAdapterInterruptError>()(
   "ProviderAdapterInterruptError",
@@ -678,6 +697,17 @@ export interface ProviderAdapterInterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart?: boolean;
+}
+
+export interface ProviderAdapterExactInterruptInput {
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly attemptId: RunAttemptId;
+  readonly providerThread: OrchestrationV2ProviderThread;
+  readonly providerTurnId: ProviderTurnId;
+  readonly nativeThreadId: string;
+  readonly nativeTurnId: string;
+  readonly isCurrent: Effect.Effect<boolean>;
 }
 
 export interface ProviderAdapterRuntimeRequestResponseInput {
@@ -995,6 +1025,15 @@ export interface ProviderAdapterSessionRuntime {
   readonly interruptTurn: (
     input: ProviderAdapterInterruptInput,
   ) => Effect.Effect<void, ProviderAdapterError>;
+  readonly exactInterrupt?: {
+    readonly canInterrupt: (
+      input: Omit<ProviderAdapterExactInterruptInput, "isCurrent">,
+    ) => Effect.Effect<boolean, ProviderAdapterError>;
+    /** Never retargets a later turn, restarts the runtime, or stops another turn's background work. */
+    readonly interrupt: (
+      input: ProviderAdapterExactInterruptInput,
+    ) => Effect.Effect<"interrupted" | "stale", ProviderAdapterError>;
+  };
   readonly stopSubagent?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly nativeTaskId: string;

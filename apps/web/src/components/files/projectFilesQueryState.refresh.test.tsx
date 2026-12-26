@@ -7,44 +7,44 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, rs } from "@rstest/core";
 
-const authorizationMocks = vi.hoisted(() => ({
+const authorizationMocks = rs.hoisted(() => ({
   sessionAtom: null as Atom.Atom<
     AsyncResult.AsyncResult<Pick<AuthSessionState, "authenticated" | "scopes">, Error>
   > | null,
   phase: "connected" as "connected" | "offline",
 }));
 
-vi.mock("gt-react", async (importOriginal) => {
-  const gt = await importOriginal<typeof import("gt-react")>();
+rs.mock("gt-react", () => {
+  const gt = actualGtReact;
   return { ...gt, useMessages: () => gt.mSource };
 });
-vi.mock("~/state/session", () => ({
+rs.mock("~/state/session", () => ({
   environmentSession: { sessionStateAtom: () => authorizationMocks.sessionAtom },
 }));
 
-vi.mock("~/state/presentation", () => ({
+rs.mock("~/state/presentation", () => ({
   useEnvironmentPresentation: () => ({
     isReady: true,
     presentation: { connection: { phase: authorizationMocks.phase, error: null } },
   }),
 }));
 
-const projectMocks = vi.hoisted(() => ({
-  listEntries: vi.fn(),
-  optimisticFile: vi.fn(),
-  readFile: vi.fn(),
+const projectMocks = rs.hoisted(() => ({
+  listEntries: rs.fn(),
+  optimisticFile: rs.fn(),
+  readFile: rs.fn(),
 }));
 
-const atomHooks = vi.hoisted(() => ({
+const atomHooks = rs.hoisted(() => ({
   registry: null as {
     get(atom: object): unknown;
     refresh(atom: object): void;
   } | null,
 }));
 
-const reactHooks = vi.hoisted(() => {
+const reactHooks = rs.hoisted(() => {
   let cursor = 0;
   let refs: Array<{ current: unknown }> = [];
   const nextIndex = () => cursor++;
@@ -73,15 +73,15 @@ const reactHooks = vi.hoisted(() => {
   };
 });
 
-vi.mock("@effect/atom-react", () => ({
+rs.mock("@effect/atom-react", () => ({
   useAtomRefresh: (atom: object) => () => {
     atomHooks.registry?.refresh(atom);
   },
   useAtomValue: (atom: object) => atomHooks.registry?.get(atom),
 }));
 
-vi.mock("react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("react")>();
+rs.mock("react", () => {
+  const actual = actualReact;
   return {
     ...actual,
     useCallback: reactHooks.useCallback,
@@ -91,14 +91,16 @@ vi.mock("react", async (importOriginal) => {
   };
 });
 
-vi.mock("~/state/projects", () => ({
+rs.mock("~/state/projects", () => ({
   projectEnvironment: projectMocks,
 }));
 
-vi.mock("~/state/queries", () => ({
-  useProjectPathSearch: vi.fn(),
+rs.mock("~/state/queries", () => ({
+  useProjectPathSearch: rs.fn(),
 }));
 import { useProjectEntriesQuery, useProjectFileQuery } from "./projectFilesQueryState";
+import * as actualGtReact from "gt-react" with { rstest: "importActual" };
+import * as actualReact from "react" with { rstest: "importActual" };
 
 const environmentId = EnvironmentId.make("environment-1");
 
@@ -134,6 +136,7 @@ describe("project query refresh", () => {
       const query = useProjectFileQuery(environmentId, "/repo", "src/preview.ts");
       expect(projectMocks.readFile).not.toHaveBeenCalled();
       expect(query.data).toBeNull();
+      expect(query.savedData).toBeNull();
       expect(query.error).toBe("This connection cannot read host files.");
       expect(query.isPending).toBe(false);
       const entries = useProjectEntriesQuery(environmentId, "/repo");
@@ -141,6 +144,33 @@ describe("project query refresh", () => {
       expect(entries.data).toBeNull();
       expect(entries.error).toBe("This connection cannot read host files.");
       expect(entries.isPending).toBe(false);
+    } finally {
+      registry.dispose();
+      atomHooks.registry = null;
+    }
+  });
+
+  it("exposes only settled saved bytes for the requested path to file contributions", () => {
+    const saved = file("saved");
+    const read = Atom.make(AsyncResult.success(saved)).pipe(Atom.keepAlive);
+    const draft = Atom.make<{ data: ProjectReadFileResult } | null>(null).pipe(Atom.keepAlive);
+    projectMocks.readFile.mockReturnValue(read);
+    projectMocks.optimisticFile.mockReturnValue(draft);
+    const registry = AtomRegistry.make();
+    atomHooks.registry = registry;
+    const query = () => useProjectFileQuery(environmentId, "/repo", saved.relativePath);
+    try {
+      expect(query().savedData).toEqual(saved);
+      registry.set(draft, { data: file("unsaved") });
+      expect(query().data?.contents).toBe("unsaved");
+      expect(query().savedData).toBeNull();
+      registry.set(draft, null);
+      registry.set(read, AsyncResult.success(saved, { waiting: true }));
+      expect(query().savedData).toBeNull();
+      registry.set(read, AsyncResult.success({ ...saved, relativePath: "another.ts" }));
+      expect(query().savedData).toBeNull();
+      registry.set(read, AsyncResult.success(file("saved again")));
+      expect(query().savedData?.contents).toBe("saved again");
     } finally {
       registry.dispose();
       atomHooks.registry = null;
@@ -178,6 +208,7 @@ describe("project query refresh", () => {
       expect(query.error).not.toBeNull();
       // Keeping the old contents leaves the editor live, and its autosave recreates the file.
       expect(query.data).toBeNull();
+      expect(query.savedData).toBeNull();
       expect(query.isFile).toBe(false);
     } finally {
       registry.dispose();

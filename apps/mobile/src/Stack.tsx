@@ -1,4 +1,5 @@
 import { isDraftThreadRoute } from "./features/threads/thread-route-state";
+import { NativePluginRouteScreen } from "./federation/NativePluginScreen";
 import { ComponentCatalogScreen } from "./features/development/ComponentCatalogScreen";
 import { PullRequestGuideStopScreen } from "./features/pull-requests/guide/PullRequestGuideScreen";
 import { PullRequestInlineCommentScreen } from "./features/pull-requests/PullRequestInlineCommentScreen";
@@ -63,6 +64,7 @@ import { ReviewCommentComposerSheet } from "./features/review/ReviewCommentCompo
 import { ReviewSheet } from "./features/review/ReviewSheet";
 import { ThreadTerminalRouteScreen } from "./features/terminal/ThreadTerminalRouteScreen";
 import { DevicePreviewRouteScreen } from "./features/devices/DevicePreviewRouteScreen";
+import { PluginPreviewRouteScreen } from "./features/previews/PluginPreviewScreen";
 import { BrowserPreviewRouteScreen } from "./features/browser/BrowserPreviewRouteScreen";
 import { LocalPreviewRouteScreen } from "./features/browser/LocalPreviewRouteScreen";
 import { GitBranchesSheet } from "./features/threads/git/GitBranchesSheet";
@@ -112,7 +114,6 @@ import { SettingsThreadRowsRouteScreen } from "./features/settings/SettingsThrea
 import { SettingsAppearanceRouteScreen } from "./features/settings/SettingsAppearanceRouteScreen";
 import { SettingsClientStorageRouteScreen } from "./features/settings/SettingsClientStorageRouteScreen";
 import { SettingsDiagnosticsRouteScreen } from "./features/diagnostics/SettingsDiagnosticsRouteScreen";
-import { SettingsCliProxyRouteScreen } from "./features/settings/SettingsCliProxyRouteScreen";
 import { SettingsProviderAccountsRouteScreen } from "./features/settings/SettingsProviderAccountsRouteScreen";
 import { AccountRouteScreen, AccountSheetHost } from "./features/layout/account-presentation";
 import { SettingsEnvironmentDetailRouteScreen } from "./features/settings/SettingsEnvironmentDetailRouteScreen";
@@ -196,7 +197,6 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsWorktrees: msg("Worktrees"),
   SettingsLabs: msg("Labs"),
   SettingsProviderAccounts: msg("Providers"),
-  SettingsCliProxy: msg("CLI proxy"),
   SettingsEnvironmentMaintenance: msg("Maintenance"),
   SettingsNotifications: msg("Notifications"),
   SettingsThreads: msg("Threads"),
@@ -317,11 +317,6 @@ const SETTINGS_SCREENS = {
   SettingsSkillsLibraryIssues: createNativeStackScreen({
     screen: SkillsLibraryIssuesRouteScreen,
     options: SEARCH_SHEET_ROUTE,
-  }),
-  SettingsCliProxy: createNativeStackScreen({
-    screen: SettingsCliProxyRouteScreen,
-    linking: "settings/cli-proxy",
-    options: settingsPage(),
   }),
   SettingsProviderAccounts: createNativeStackScreen({
     screen: SettingsProviderAccountsRouteScreen,
@@ -616,6 +611,16 @@ const RootStackConfig = createWorkspaceStackNavigator({
   layout: (props) => <RootStackLayout {...props} />,
   screenOptions: { headerShown: false },
   screens: {
+    NativePluginPage: createNativeStackScreen({
+      screen: NativePluginRouteScreen,
+      linking: "extensions/:pluginId/:pageId",
+      options: pageRoute(),
+    }),
+    NativePluginSheet: createNativeStackScreen({
+      screen: NativePluginRouteScreen,
+      linking: "extension-sheets/:pluginId/:pageId",
+      options: sheetRoute({ detent: 0.75, android: "card" }),
+    }),
     ...(__DEV__
       ? {
           ComponentCatalog: createNativeStackScreen({
@@ -791,6 +796,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: DevicePreviewRouteScreen,
       linking: `${THREAD_LINKING_PREFIX}/devices`,
       options: immersiveRoute({ hideSystemBars: true }),
+    }),
+    ThreadPluginPreview: createNativeStackScreen({
+      screen: PluginPreviewRouteScreen,
+      linking: `${THREAD_LINKING_PREFIX}/previews`,
+      options: pageRoute({ header: "solid" }),
     }),
     ThreadBrowserPreview: createNativeStackScreen({
       screen: BrowserPreviewRouteScreen,

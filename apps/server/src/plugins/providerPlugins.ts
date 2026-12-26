@@ -1,8 +1,6 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Federation host aliases identify immutable Node artifacts.
-import * as NodeCrypto from "node:crypto";
-
 import {
   ProviderDriverKind,
+  ProviderPreparationPresets,
   UsageProviderKind,
   type ServerProviderPlugin,
 } from "@t3tools/contracts";
@@ -10,16 +8,23 @@ import {
   decodeProviderPluginSelection,
   planProviderOwnership,
   validateProviderPluginIdentity,
-  validateManifestUrl,
   validateProviderReleaseCompatibility,
   type ProviderOwnership,
   type ProviderPluginRelease,
   type ProviderPluginSelection,
 } from "@t3tools/plugin-api/release";
 import type { ServerProviderPlugin as ServerProviderContribution } from "@t3tools/plugin-api/server";
+import type {
+  UsageLimitSourceImplementation,
+  UsageLimitSourceKind,
+} from "@t3tools/plugin-api/usage-limit-source";
 import { providerHostCompatibility } from "@t3tools/plugin-api/sharing";
 import type { AnyProviderDriver } from "@t3tools/provider-core/server/driver";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Cause from "effect/Cause";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
@@ -30,7 +35,15 @@ import {
   type BuiltInDriversEnv,
   type BuiltInUsageReadersEnv,
 } from "../provider/builtInDrivers.ts";
+import { loadNodePluginArtifact, validateNodePluginArtifact } from "./nodeArtifact.ts";
+import * as ProviderPluginSettings from "./ProviderPluginSettings.ts";
 import { ProviderPluginError } from "./ProviderPluginError.ts";
+import {
+  createPreparedProviderInputs,
+  validateProviderPreparations,
+  withProviderPreparations,
+  type ProviderPreparationBinding,
+} from "./providerPreparation.ts";
 
 const Callable = Schema.declare(Predicate.isFunction);
 const Driver = Schema.Struct({
@@ -66,59 +79,34 @@ const Driver = Schema.Struct({
   ),
 });
 const decodeDriver = Schema.decodeUnknownSync(Driver);
+const decodeUsageSources = Schema.decodeUnknownSync(
+  Schema.Array(Schema.Struct({ kind: Schema.Literal("cliproxy"), make: Callable })),
+);
+
+/** A selected plugin owns its usage source kinds; `implementation` is absent while it cannot load. */
+export interface UsageLimitSourceClaim {
+  readonly pluginId: string;
+  readonly implementation?: UsageLimitSourceImplementation;
+  /** Why it waits for the user, so its hubs say so. */
+  readonly heldReason?: string;
+}
+const decodePresets = Schema.decodeUnknownEffect(ProviderPreparationPresets);
 
 type ProviderRemoteLoader = (release: ProviderPluginRelease) => Promise<unknown>;
 
-// The Node chunk loader resolves a container's compiled name across runtime instances.
-// Keep that name pinned to one producer and artifact until this server restarts.
-const nodeContainers = new Map<string, { readonly pluginId: string; readonly entry: string }>();
-
 const loadRemote: ProviderRemoteLoader = async (release) => {
-  const [{ createInstance }, { providerNodeShares }] = await Promise.all([
-    import("@module-federation/runtime"),
-    import("./providerShares.ts"),
-  ]);
-  const identity = NodeCrypto.createHash("sha256")
-    .update(JSON.stringify([release.pluginId, release.releaseId, release.artifacts.node]))
-    .digest("hex");
-  const alias = `t3_provider_${identity}`;
-  const federation = createInstance({
-    name: `t3_provider_host_${identity}`,
-    remotes: [{ name: alias, entry: release.artifacts.node.entry }],
-    shared: providerNodeShares,
-    shareStrategy: "loaded-first",
-    plugins: [
-      {
-        name: "t3-provider-node-container-name",
-        afterResolve(args) {
-          if (args.remote.name !== alias && args.remote.alias !== alias) return args;
-          const name = args.remoteInfo.entryGlobalName;
-          if (!args.remoteSnapshot || typeof name !== "string" || name.trim() === "") {
-            throw new Error("Provider manifests must declare their compiled container name.");
-          }
-          const entry = args.remoteInfo.entry;
-          const existing = nodeContainers.get(name);
-          if (
-            existing !== undefined &&
-            (existing.pluginId !== release.pluginId || existing.entry !== entry)
-          ) {
-            throw new Error(`Provider container '${name}' already belongs to another artifact.`);
-          }
-          nodeContainers.set(name, { pluginId: release.pluginId, entry });
-          // The snapshot hook already resolved the manifest's actual entry URL. Register its
-          // compiled name so @module-federation/node can find that URL for dependent chunks;
-          // retain the release-specific alias for the host's request and cache identity.
-          args.remote.name = name;
-          args.remote.alias = alias;
-          args.remoteInfo.name = name;
-          args.remoteInfo.alias = alias;
-          return args;
-        },
-      },
-    ],
-  });
-  return federation.loadRemote(`${alias}/${release.artifacts.node.expose.slice(2)}`);
+  const { providerNodeShares } = await import("./providerShares.ts");
+  return loadNodePluginArtifact(
+    { pluginId: release.pluginId, releaseId: release.releaseId, artifact: release.artifacts.node },
+    providerNodeShares,
+  );
 };
+
+/** How installed provider code is imported. */
+export const ProviderCodeLoader = Context.Reference<ProviderRemoteLoader>(
+  "t3/plugins/ProviderCodeLoader",
+  { defaultValue: () => loadRemote },
+);
 
 const loadRelease = Effect.fn("ProviderPlugins.loadRelease")(function* (
   release: ProviderPluginRelease,
@@ -127,10 +115,7 @@ const loadRelease = Effect.fn("ProviderPlugins.loadRelease")(function* (
   yield* Effect.try({
     try: () => {
       validateProviderReleaseCompatibility(release, providerHostCompatibility);
-      validateManifestUrl(release.artifacts.node.entry);
-      if (new URL(release.artifacts.node.entry).hash) {
-        throw new Error("Provider manifest URLs cannot contain fragments.");
-      }
+      validateNodePluginArtifact(release.artifacts.node);
     },
     catch: (cause) => new ProviderPluginError({ stage: "compatibility", cause }),
   });
@@ -145,6 +130,13 @@ const loadRelease = Effect.fn("ProviderPlugins.loadRelease")(function* (
         providerPlugin: ServerProviderContribution<BuiltInDriversEnv, BuiltInUsageReadersEnv>;
       };
       for (const { driver } of providerPlugin.providers) decodeDriver(driver);
+      validateProviderPreparations(providerPlugin.preparations, release);
+      const usageKinds = decodeUsageSources(providerPlugin.usageLimitSources ?? []).map(
+        ({ kind }) => kind,
+      );
+      if (usageKinds.join() !== (release.usageLimitSources ?? []).join()) {
+        throw new Error("The exported usage limit sources differ from the release.");
+      }
       return providerPlugin;
     },
     catch: (cause) => new ProviderPluginError({ stage: "exports", cause }),
@@ -173,9 +165,17 @@ const loadRelease = Effect.fn("ProviderPlugins.loadRelease")(function* (
 
 export const loadProviderPlugins = Effect.fn("ProviderPlugins.loadProviderPlugins")(function* (
   input: ProviderPluginSelection,
-  loader: ProviderRemoteLoader = loadRemote,
+  injected?: ProviderRemoteLoader,
   retainedOwners: ReadonlyArray<ProviderOwnership> = [],
+  source?: {
+    readonly stateDir: string;
+    readonly fs: FileSystem.FileSystem;
+    readonly path: Path.Path;
+  },
+  /** Plugins that wait for the user's agreement. None of their code may load. */
+  held: ReadonlyMap<string, string> = new Map(),
 ) {
+  const loader = injected ?? (yield* ProviderCodeLoader);
   const { selection, owners } = yield* Effect.try({
     try: () => {
       const selection = decodeProviderPluginSelection(input);
@@ -195,25 +195,32 @@ export const loadProviderPlugins = Effect.fn("ProviderPlugins.loadProviderPlugin
     BUILT_IN_USAGE_DRIVERS.map((driver, order) => [driver.driverKind, { driver, order }]),
   );
   const providerPlugins: Array<ServerProviderPlugin> = [];
+  const preparations: Array<ProviderPreparationBinding<BuiltInDriversEnv>> = [];
+  const pluginSettings = new Map<string, ProviderPluginSettings.PluginSettingsRuntime>();
   const secretFields = new Map<string, ReadonlyArray<string>>();
+  const usageLimitSources = new Map<UsageLimitSourceKind, UsageLimitSourceClaim>();
 
   for (const { enabled, release } of selection.plugins) {
     const driverKinds = release.providers.map(({ driverKind }) => driverKind);
-    // Selection owns the slot even when disabled, incompatible or unavailable.
-    for (const provider of release.providers) {
+    const heldReason = held.get(release.pluginId);
+    const waits = heldReason !== undefined;
+    // Selection owns the slot even when disabled, incompatible or unavailable. A plugin that waits
+    // owns nothing yet, so a built-in driver keeps serving its accounts.
+    for (const provider of waits ? [] : release.providers) {
       drivers.delete(provider.driverKind);
       usageDrivers.delete(provider.driverKind);
     }
-    const contribution = enabled
-      ? yield* loadRelease(release, loader).pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("Selected provider plugin is unavailable", {
-              pluginId: release.pluginId,
-              stage: error._tag === "ProviderPluginError" ? error.stage : "timeout",
-            }).pipe(Effect.as(undefined)),
-          ),
-        )
-      : undefined;
+    const contribution =
+      enabled && !waits
+        ? yield* loadRelease(release, loader).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Selected provider plugin is unavailable", {
+                pluginId: release.pluginId,
+                stage: error._tag === "ProviderPluginError" ? error.stage : "timeout",
+              }).pipe(Effect.as(undefined)),
+            ),
+          )
+        : undefined;
     if (contribution !== undefined) {
       for (const { localId, driver } of contribution.providers) {
         const declaration = release.providers.find((provider) => provider.localId === localId)!;
@@ -231,12 +238,73 @@ export const loadProviderPlugins = Effect.fn("ProviderPlugins.loadProviderPlugin
         driverKinds,
       });
     }
+    // A claim holds while disabled, unavailable or waiting, so no reader takes its place. Unlike a
+    // driver, the bundled reader has no account row to show that it stood in.
+    for (const kind of release.usageLimitSources ?? []) {
+      const implementation = contribution?.usageLimitSources?.find((item) => item.kind === kind);
+      usageLimitSources.set(kind, {
+        pluginId: release.pluginId,
+        ...(implementation ? { implementation } : {}),
+        ...(waits ? { heldReason } : {}),
+      });
+    }
+    const preparationPresets: NonNullable<ServerProviderPlugin["preparationPresets"]>[number][] =
+      [];
+    for (const implementation of contribution?.preparations ?? []) {
+      const { declaration, listPresets } = implementation;
+      const settings =
+        declaration.settings && source
+          ? yield* ProviderPluginSettings.make(
+              release.pluginId,
+              declaration.settings,
+              implementation.settings,
+              source.stateDir,
+            ).pipe(
+              Effect.provideService(FileSystem.FileSystem, source.fs),
+              Effect.provideService(Path.Path, source.path),
+              Effect.timeout("5 seconds"),
+              Effect.catchCause((cause) =>
+                Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.undefined,
+              ),
+            )
+          : undefined;
+      if (settings) pluginSettings.set(release.pluginId, settings);
+      const choices = declaration.settings
+        ? (settings?.choices ?? [])
+        : listPresets && source
+          ? yield* Effect.suspend(() => listPresets({ stateDir: source.stateDir })).pipe(
+              Effect.provideService(FileSystem.FileSystem, source.fs),
+              Effect.provideService(Path.Path, source.path),
+              Effect.flatMap(decodePresets),
+              Effect.map((rows) =>
+                new Set(rows.map(({ id }) => id)).size === rows.length ? rows : [],
+              ),
+              Effect.timeout("1 second"),
+              Effect.catchCause((cause) =>
+                Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed([]),
+              ),
+            )
+          : [];
+      if (declaration.presets) {
+        preparationPresets.push({ driverKinds: declaration.driverKinds, choices });
+      }
+      if (!declaration.settings || settings)
+        preparations.push({
+          ...release,
+          declaration,
+          presets: choices,
+          implementation,
+          ...(settings ? { settings } : {}),
+        });
+    }
     providerPlugins.push({
       pluginId: release.pluginId,
       releaseId: release.releaseId,
       hostApiVersion: release.hostApiVersion,
-      driverKinds,
+      driverKinds: waits ? driverKinds.filter((kind) => !drivers.has(kind)) : driverKinds,
       available: contribution !== undefined,
+      ...(waits ? { heldReason } : {}),
+      ...(preparationPresets.length ? { preparationPresets } : {}),
     });
   }
   const ordered = <R, UsageR>(
@@ -256,9 +324,14 @@ export const loadProviderPlugins = Effect.fn("ProviderPlugins.loadProviderPlugin
               : 0),
       )
       .map(({ driver }) => driver);
+  const preparedInputs = createPreparedProviderInputs(pluginSettings);
   return {
-    drivers: ordered(drivers),
+    drivers: ordered(drivers).map((driver) =>
+      withProviderPreparations(driver, preparations, preparedInputs),
+    ),
+    preparedInputs,
     usageDrivers: ordered(usageDrivers),
+    usageLimitSources,
     providerPlugins: Object.freeze(providerPlugins),
     // Owners carry what the loaded artifact declared, so the ledger outlives the artifact.
     owners: owners.map((owner) => {

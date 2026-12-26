@@ -37,6 +37,7 @@ import type {
   PullRequestState,
   PullRequestThreadComment,
 } from "@t3tools/contracts";
+import { isPullRequestCommitSha, type PullRequestChecksRevisions } from "@t3tools/contracts";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import {
@@ -107,6 +108,7 @@ interface ListItemFields {
   readonly url: string;
   readonly author?: ActorFields | null | undefined;
   readonly headRefName: string;
+  readonly headRefOid?: string | null | undefined;
   readonly baseRefName: string;
   readonly state?: string | null | undefined;
   readonly isDraft?: boolean | undefined;
@@ -372,6 +374,7 @@ export interface GitHubPullRequestListItem {
   readonly url: string;
   readonly author: PullRequestActor | null;
   readonly headBranch: string;
+  readonly headSha?: string | null;
   readonly baseBranch: string;
   readonly state: PullRequestState;
   readonly isDraft: boolean;
@@ -391,15 +394,26 @@ export interface GitHubPullRequestDetail extends GitHubPullRequestListItem {
   readonly isCrossRepository?: boolean;
   readonly headRepositoryOwner: string | null;
   readonly headRepositoryNameWithOwner?: string | null;
-  readonly headSha?: string | null;
   readonly body: string;
   readonly changedFiles: number;
   readonly mergedAt: string | null;
   readonly closedAt: string | null;
   readonly checks: ReadonlyArray<PullRequestCheck>;
+  /** The rollup commit `checks` came from and the base the same reply named; never `headSha`. */
+  readonly checksRevisions?: PullRequestChecksRevisions;
   readonly autoMergeEnabled?: boolean;
   readonly autoMergeMethod?: PullRequestMergeMethod;
   readonly mergeQueue?: PullRequestMergeQueueEntry;
+}
+
+function checksRevisionsOf(
+  targetSha: string | null | undefined,
+  baseSha: string | null | undefined,
+): { readonly checksRevisions?: PullRequestChecksRevisions } {
+  if (!isPullRequestCommitSha(targetSha)) return {};
+  return {
+    checksRevisions: { targetSha, ...(isPullRequestCommitSha(baseSha) ? { baseSha } : {}) },
+  };
 }
 
 export interface GitHubWorkflowRunApproval {
@@ -844,6 +858,7 @@ function toListItem(raw: ListItemFields): GitHubPullRequestListItem {
     url: raw.url,
     author: toActor(raw.author),
     headBranch: raw.headRefName,
+    headSha: trimmed(raw.headRefOid),
     baseBranch: raw.baseRefName,
     state: toState(raw),
     isDraft: raw.isDraft ?? false,
@@ -863,7 +878,6 @@ function toListItem(raw: ListItemFields): GitHubPullRequestListItem {
 interface DetailFields extends ListItemFields {
   readonly isCrossRepository?: boolean | undefined;
   readonly headRepositoryOwner?: { readonly login: string } | null | undefined;
-  readonly headRefOid?: string | null | undefined;
   readonly body?: string | undefined;
   readonly changedFiles?: number | undefined;
   readonly closedAt?: string | null | undefined;
@@ -882,7 +896,6 @@ function toDetail(raw: DetailFields): GitHubPullRequestDetail {
       ? { isCrossRepository: raw.isCrossRepository }
       : {}),
     headRepositoryOwner: trimmed(raw.headRepositoryOwner?.login),
-    headSha: trimmed(raw.headRefOid),
     body: raw.body ?? "",
     changedFiles: raw.changedFiles ?? 0,
     mergedAt: trimmed(raw.mergedAt),
@@ -1178,9 +1191,11 @@ export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullReq
   const repository = result.repository;
   const pr = repository?.pullRequest;
   if (repository == null || pr == null) return null;
-  const contexts = nodesOf(pr.commits)[0]?.commit.statusCheckRollup?.contexts;
+  const rollupCommit = nodesOf(pr.commits)[0]?.commit;
+  const contexts = rollupCommit?.statusCheckRollup?.contexts;
   const removal = nodesOf(pr.mergeQueueRemovals).at(-1);
   return {
+    ...checksRevisionsOf(rollupCommit?.oid, pr.baseRefOid),
     ...(removal === undefined || !("id" in removal)
       ? {}
       : {
@@ -1394,13 +1409,16 @@ export function toPullRequestCheckContextsPage(result: PullRequestCheckContexts.
   readonly headRepositoryOwner: string | null;
   readonly isCrossRepository: boolean;
   readonly state: PullRequestState;
+  readonly checksRevisions?: PullRequestChecksRevisions;
   readonly contexts: ReadonlyArray<GitHubCheckContext>;
   readonly nextCursor: string | null;
 } | null {
   const pr = result.repository?.pullRequest;
   if (pr == null) return null;
-  const contexts = nodesOf(pr.commits)[0]?.commit.statusCheckRollup?.contexts;
+  const rollupCommit = nodesOf(pr.commits)[0]?.commit;
+  const contexts = rollupCommit?.statusCheckRollup?.contexts;
   return {
+    ...checksRevisionsOf(rollupCommit?.oid, pr.baseRefOid),
     headSha: pr.headRefOid,
     headBranch: pr.headRefName,
     headRepositoryOwner: pr.headRepositoryOwner?.login ?? null,

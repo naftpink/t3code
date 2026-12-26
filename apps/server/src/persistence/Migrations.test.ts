@@ -1,4 +1,4 @@
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it } from "effect-rstest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -10,6 +10,8 @@ import { ProjectId } from "@t3tools/contracts";
 import * as Ref from "effect/Ref";
 import * as Logger from "effect/Logger";
 import * as Console from "effect/Console";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A fresh process shows what an import loads.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";
 import type { DatabaseMigrationProgress as Progress } from "@t3tools/contracts";
 import {
@@ -20,13 +22,14 @@ import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
 import { createMessageSearchTriggers } from "../orchestration-v2/messageSearchIndex.ts";
 import { makeStore } from "../project/knowledge/persistence.ts";
+import { federationManifest } from "./FederationMigrations.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 import ProjectLoomTimeIndexes from "./Migrations/075_ProjectLoomTimeIndexes.ts";
 import ProjectLoomBoundedReads from "./Migrations/077_ProjectLoomBoundedReads.ts";
 import ConversationSummarySearch from "./Migrations/116_ConversationSummarySearch.ts";
 import ToolOutputSearch from "./Migrations/117_ToolOutputSearch.ts";
 
-const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
+const v2Migrations = [...migrationManifest.filter(([id]) => id >= 55), ...federationManifest];
 const newerMigrationId = BUILD_MIGRATION_HEAD + 1;
 const consolidatedMigration = [80, "ProjectIntelligenceAndCrossEnvironment"] as const;
 const messageDeliveryMigration = [81, "ProjectKnowledgeMessageDeliveries"] as const;
@@ -179,6 +182,7 @@ it.effect("upgrades attempt receipts atomically and preserves distinct steering 
       messageSearchTextMigration,
       turnItemConversationMigration,
       ...laterMigrations,
+      ...federationManifest,
     ]);
     assert.deepStrictEqual(yield* sql`SELECT * FROM project_knowledge_deliveries`, before);
     yield* sql`INSERT INTO project_knowledge_deliveries (
@@ -233,6 +237,7 @@ it.effect.each(["original", "unexpected"] as const)(
         messageSearchTextMigration,
         turnItemConversationMigration,
         ...laterMigrations,
+        ...federationManifest,
       ]);
       assert.deepStrictEqual(yield* sql`SELECT * FROM project_knowledge_views`, before);
       assert.deepStrictEqual(
@@ -779,10 +784,10 @@ describe("runMigrations", () => {
         })}`;
       }
       const before = yield* history;
-      assert.deepStrictEqual(
-        yield* runMigrations(),
-        migrationManifest.filter(([id]) => id > through),
-      );
+      assert.deepStrictEqual(yield* runMigrations(), [
+        ...migrationManifest.filter(([id]) => id > through),
+        ...federationManifest,
+      ]);
       assert.deepStrictEqual((yield* history).slice(0, before.length), before);
       assert.deepStrictEqual(
         yield* sql`SELECT task_id, thread_id, thread_mode FROM scheduled_tasks ORDER BY task_id`,
@@ -949,6 +954,7 @@ describe("runMigrations", () => {
         messageSearchTextMigration,
         turnItemConversationMigration,
         ...laterMigrations,
+        ...federationManifest,
       ]);
       yield* assertConsolidatedSchema;
       assert.deepStrictEqual(
@@ -995,6 +1001,7 @@ describe("runMigrations", () => {
           messageSearchTextMigration,
           turnItemConversationMigration,
           ...laterMigrations,
+          ...federationManifest,
         ]);
 
         yield* assertConsolidatedSchema;
@@ -1111,6 +1118,7 @@ describe("runMigrations", () => {
         messageSearchTextMigration,
         turnItemConversationMigration,
         ...laterMigrations,
+        ...federationManifest,
       ]);
       yield* assertConsolidatedSchema;
       assert.deepStrictEqual(yield* sql`SELECT secret_name, fenced FROM peer_environment_links`, [
@@ -1176,6 +1184,7 @@ describe("runMigrations", () => {
           messageSearchTextMigration,
           turnItemConversationMigration,
           ...laterMigrations,
+          ...federationManifest,
         ]);
         assert.deepStrictEqual(yield* history, migrationManifest);
         assert.deepStrictEqual(
@@ -1246,6 +1255,7 @@ describe("runMigrations", () => {
           messageSearchTextMigration,
           turnItemConversationMigration,
           ...laterMigrations,
+          ...federationManifest,
         ]);
         assert.deepStrictEqual(yield* history, migrationManifest);
         assert.deepStrictEqual(yield* sql`SELECT * FROM cross_environment_launches`, routes);
@@ -1490,6 +1500,61 @@ it.effect("registers every migration file", () =>
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+declare global {
+  interface ImportMeta {
+    /** Rspack's folder import. A computed `import()` would load second copies outside the bundle. */
+    webpackContext(
+      directory: string,
+      options: { readonly regExp: RegExp },
+    ): (file: string) => { readonly default: unknown };
+  }
+}
+
+it.effect.each([
+  [
+    "core",
+    import.meta.webpackContext("./Migrations", { regExp: /\/\d+_\w+\.ts$/ }),
+    migrationManifest,
+  ],
+  [
+    "federation",
+    import.meta.webpackContext("./FederationMigrations", { regExp: /\/\d+_\w+\.ts$/ }),
+    federationManifest,
+  ],
+] as const)("runs each %s migration from its own file", ([ledger, load, manifest]) =>
+  Effect.gen(function* () {
+    const programs = yield* Effect.promise(() => import("./MigrationPrograms.ts"));
+    assert.deepStrictEqual(
+      [...programs[ledger].keys()],
+      manifest.map(([id]) => id),
+    );
+    for (const [id, name] of manifest) {
+      const file = `./${String(id).padStart(3, "0")}_${name}.ts`;
+      const { default: expected } = load(file);
+      assert.strictEqual(programs[ledger].get(id), expected, file);
+    }
+  }),
+);
+
+it("loads no migration program until a migration runs", () => {
+  const loaded = NodeChildProcess.spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+import * as NodeModule from "node:module";
+const urls = [];
+NodeModule.registerHooks({ load: (url, context, next) => (urls.push(url), next(url, context)) });
+await import(${JSON.stringify(new URL("./Migrations.ts", import.meta.url).href)});
+console.log(JSON.stringify(urls.filter((url) => /Migrations\\/|MigrationPrograms/.test(url))));
+`,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.deepStrictEqual(JSON.parse(loaded.stdout), [], loaded.stderr);
+});
+
 it.effect(
   "backfills project recall frequencies and maintains current facts through lifecycle changes",
   () =>
@@ -1575,4 +1640,32 @@ it.effect(
       );
       assert.deepEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect("resumes after feature state and rejects a missing federation step or task index", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: BUILD_MIGRATION_HEAD });
+    yield* sql`CREATE TABLE federation_sql_migrations (
+      migration_id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`;
+    yield* sql`CREATE TRIGGER pause_upgrade BEFORE INSERT ON federation_sql_migrations
+      WHEN NEW.migration_id = 135 BEGIN SELECT RAISE(ABORT, 'interrupted upgrade'); END`;
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(runMigrations())));
+    yield* sql`DROP TRIGGER pause_upgrade`;
+    yield* sql`INSERT INTO plugin_feature_state(namespace, plugin_id, schema_version, value_json)
+      VALUES ('saved', 'test', 1, '{"kept":true}')`;
+    assert.deepEqual(yield* runMigrations(), federationManifest.slice(1));
+    assert.deepEqual(yield* runMigrations(), []);
+    yield* sql`DELETE FROM federation_sql_migrations WHERE migration_id = 135`;
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(runMigrations())));
+    yield* sql`INSERT INTO federation_sql_migrations(migration_id, name)
+      VALUES (135, 'FeatureDomainTransactions')`;
+    assert.deepEqual(yield* runMigrations(), []);
+    yield* sql`DROP INDEX plugin_task_coalescing`;
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(runMigrations())));
+    assert.deepEqual(yield* sql`SELECT value_json FROM plugin_feature_state`, [
+      { value_json: '{"kept":true}' },
+    ]);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

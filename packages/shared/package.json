@@ -3,10 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./pstack": {
-      "types": "./src/pstack.ts",
-      "import": "./src/pstack.ts"
-    },
     "./directoryEntries": "./src/directoryEntries.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
@@ -96,6 +92,14 @@
     "./mobileSourceMaps": {
       "types": "./src/mobileSourceMaps.ts",
       "import": "./src/mobileSourceMaps.ts"
+    },
+    "./modelRoles": {
+      "types": "./src/modelRoles.ts",
+      "import": "./src/modelRoles.ts"
+    },
+    "./orchestrationTargets": {
+      "types": "./src/orchestrationTargets.ts",
+      "import": "./src/orchestrationTargets.ts"
     },
     "./model": {
       "types": "./src/model.ts",
@@ -461,6 +465,10 @@
       "types": "./src/AgentScope.ts",
       "import": "./src/AgentScope.ts"
     },
+    "./displayText": {
+      "types": "./src/displayText.ts",
+      "import": "./src/displayText.ts"
+    },
     "./managedPolicyFile": {
       "types": "./src/managedPolicyFile.ts",
       "import": "./src/managedPolicyFile.ts"
@@ -787,7 +795,7 @@
     }
   },
   "scripts": {
-    "test": "vp test run --config ../../vite.config.ts --dir ."
+    "test": "rs test run -c ../../rstack.config.ts"
   },
   "dependencies": {
     "@noble/curves": "catalog:",
@@ -819,13 +827,13 @@
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",
-    "@effect/vitest": "catalog:",
+    "@rstest/core": "catalog:",
     "@types/hast": "^3.0.5",
     "@types/mdast": "^4.0.4",
     "@types/node": "catalog:",
+    "effect-rstest": "catalog:",
     "hast-util-to-html": "^9.0.5",
     "koffi": "3.3.6",
-    "micromark-util-types": "catalog:",
-    "vite-plus": "catalog:"
+    "micromark-util-types": "catalog:"
   }
 }

@@ -24,6 +24,7 @@ import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
 import type { installCommand } from "./cli/install.ts";
 import type { pairCommand } from "./cli/pair.ts";
+import type { pluginsCommand } from "./cli/plugins.ts";
 import type { policyCommand } from "./cli/policy.ts";
 import type { projectCommand } from "./cli/project.ts";
 import type { serveCommand, startCommand } from "./cli/serverCommand.ts";
@@ -40,6 +41,7 @@ import type { uninstallCommand } from "./cli/uninstall.ts";
 import type { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 import type { updateCommand } from "./cli/update.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
+import type { CliCommandName } from "./cliCommandNames.ts";
 import { hasCloudPublicConfig } from "./cloud/hasCloudPublicConfig.ts";
 import {
   extendConnectionAttemptTimeout,
@@ -144,6 +146,7 @@ type LoadedCliSubcommand =
   | typeof themeCommand
   | typeof traceCommand
   | typeof doctorCommand
+  | typeof pluginsCommand
   | typeof policyCommand
   | typeof triageCommand
   | typeof connectCommand
@@ -152,7 +155,7 @@ type LoadedCliSubcommand =
 type CliSubcommand = LoadedCliSubcommand | ReturnType<typeof makeSubcommandStub>;
 
 interface LazySubcommandDescriptor {
-  readonly name: string;
+  readonly name: CliCommandName;
   readonly description?: string;
   readonly shortDescription?: string;
   readonly unlisted?: boolean;
@@ -311,6 +314,11 @@ function makeSubcommandEntries(
       description:
         "Inspect this T3 Code data directory and repair it. Pauses and restarts the background service as needed.",
       load: () => import("./cli/doctor.ts").then((m) => m.doctorCommand),
+    },
+    {
+      name: "plugins",
+      description: "Package, install and manage locally trusted plugins.",
+      load: () => import("./cli/plugins.ts").then((m) => m.pluginsCommand),
     },
     {
       name: "policy",

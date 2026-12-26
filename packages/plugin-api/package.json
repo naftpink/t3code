@@ -3,9 +3,80 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./feature-thread-policy": {
+      "types": "./src/featureThreadPolicy.ts",
+      "import": "./src/featureThreadPolicy.ts"
+    },
+    "./federation": {
+      "types": "./src/federation.ts",
+      "import": "./src/federation.ts"
+    },
+    "./secret-provider-release": {
+      "types": "./src/secretProviderRelease.ts",
+      "import": "./src/secretProviderRelease.ts"
+    },
+    "./secret-provider-server": {
+      "types": "./src/secretProviderServer.ts",
+      "import": "./src/secretProviderServer.ts"
+    },
+    "./secret-provider-sharing": {
+      "types": "./src/secretProviderSharing.ts",
+      "import": "./src/secretProviderSharing.ts"
+    },
+    "./native": {
+      "types": "./src/native.ts",
+      "import": "./src/native.ts",
+      "default": "./src/native.ts"
+    },
+    "./native-release": {
+      "types": "./src/nativeRelease.ts",
+      "import": "./src/nativeRelease.ts",
+      "default": "./src/nativeRelease.ts"
+    },
+    "./native-registry": {
+      "types": "./src/nativeRegistry.ts",
+      "import": "./src/nativeRegistry.ts",
+      "default": "./src/nativeRegistry.ts"
+    },
+    "./provider-preparation": {
+      "types": "./src/providerPreparation.ts",
+      "import": "./src/providerPreparation.ts"
+    },
+    "./usage-limit-source": {
+      "types": "./src/usageLimitSource.ts",
+      "import": "./src/usageLimitSource.ts"
+    },
     "./release": {
       "types": "./src/release.ts",
       "import": "./src/release.ts"
+    },
+    "./browser-selection": {
+      "types": "./src/browserSelection.ts",
+      "import": "./src/browserSelection.ts"
+    },
+    "./owned-command": {
+      "types": "./src/ownedCommand.ts",
+      "import": "./src/ownedCommand.ts"
+    },
+    "./artifacts": {
+      "types": "./src/artifacts.ts",
+      "import": "./src/artifacts.ts"
+    },
+    "./registry": {
+      "types": "./src/registry.ts",
+      "import": "./src/registry.ts"
+    },
+    "./provider-sources": {
+      "types": "./src/providerSources.ts",
+      "import": "./src/providerSources.ts"
+    },
+    "./installation": {
+      "types": "./src/installation.ts",
+      "import": "./src/installation.ts"
+    },
+    "./feature-installation": {
+      "types": "./src/featureInstallation.ts",
+      "import": "./src/featureInstallation.ts"
     },
     "./server": {
       "types": "./src/server.ts",
@@ -18,19 +89,122 @@
     "./sharing": {
       "types": "./src/sharing.ts",
       "import": "./src/sharing.ts"
+    },
+    "./browser-host-policy": {
+      "types": "./src/browserHostPolicy.ts",
+      "import": "./src/browserHostPolicy.ts"
+    },
+    "./ui": {
+      "types": "./src/ui.ts",
+      "import": "./src/ui.ts"
+    },
+    "./ui-release": {
+      "types": "./src/uiRelease.ts",
+      "import": "./src/uiRelease.ts"
+    },
+    "./ui-registry": {
+      "types": "./src/uiRegistry.ts",
+      "import": "./src/uiRegistry.ts"
+    },
+    "./ui-sharing": {
+      "types": "./src/uiSharing.ts",
+      "import": "./src/uiSharing.ts"
+    },
+    "./feature": {
+      "types": "./src/feature.ts",
+      "import": "./src/feature.ts"
+    },
+    "./feature-domain": {
+      "types": "./src/featureDomain.ts",
+      "import": "./src/featureDomain.ts"
+    },
+    "./feature-subscription": {
+      "types": "./src/featureSubscription.ts",
+      "import": "./src/featureSubscription.ts"
+    },
+    "./feature-project-storage": {
+      "types": "./src/featureProjectStorage.ts",
+      "import": "./src/featureProjectStorage.ts"
+    },
+    "./feature-services": {
+      "types": "./src/featureServices.ts",
+      "import": "./src/featureServices.ts",
+      "default": "./src/featureServices.ts"
+    },
+    "./feature-dependency-plan": {
+      "types": "./src/featureDependencyPlan.ts",
+      "import": "./src/featureDependencyPlan.ts"
+    },
+    "./feature-generation": {
+      "types": "./src/featureGeneration.ts",
+      "import": "./src/featureGeneration.ts"
+    },
+    "./feature-finalization": {
+      "types": "./src/featureFinalization.ts",
+      "import": "./src/featureFinalization.ts"
+    },
+    "./feature-release": {
+      "types": "./src/featureRelease.ts",
+      "import": "./src/featureRelease.ts"
+    },
+    "./feature-server": {
+      "types": "./src/featureServer.ts",
+      "import": "./src/featureServer.ts"
+    },
+    "./feature-project-workers": {
+      "types": "./src/featureProjectWorkers.ts",
+      "import": "./src/featureProjectWorkers.ts"
+    },
+    "./feature-resources": {
+      "types": "./src/featureResources.ts",
+      "import": "./src/featureResources.ts"
+    },
+    "./feature-state": {
+      "types": "./src/featureState.ts",
+      "import": "./src/featureState.ts"
+    },
+    "./feature-client": {
+      "types": "./src/featureClient.ts",
+      "import": "./src/featureClient.ts"
+    },
+    "./feature-sharing": {
+      "types": "./src/featureSharing.ts",
+      "import": "./src/featureSharing.ts"
+    },
+    "./activity": {
+      "types": "./src/activity.ts",
+      "import": "./src/activity.ts"
+    },
+    "./feature-context": {
+      "types": "./src/featureContext.ts",
+      "import": "./src/featureContext.ts"
+    },
+    "./feature-evidence": {
+      "types": "./src/featureEvidence.ts",
+      "import": "./src/featureEvidence.ts"
+    },
+    "./feature-preview": {
+      "types": "./src/featurePreview.ts",
+      "import": "./src/featurePreview.ts"
     }
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit",
-    "test": "vp test run --config ../../vite.config.ts --dir ."
+    "test": "rs test run -c ../../rstack.config.ts"
   },
   "dependencies": {
     "@t3tools/contracts": "workspace:*",
+    "@t3tools/pr-review-plugin-api": "workspace:*",
     "@t3tools/provider-core": "workspace:*",
-    "effect": "catalog:"
+    "@t3tools/secret-provider-core": "workspace:*",
+    "@t3tools/shared": "workspace:*",
+    "effect": "catalog:",
+    "react": "catalog:"
   },
   "devDependencies": {
+    "@module-federation/runtime": "2.9.4",
+    "@rstest/core": "catalog:",
     "@types/node": "catalog:",
-    "vite-plus": "catalog:"
+    "@types/react": "catalog:"
   }
 }

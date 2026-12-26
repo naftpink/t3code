@@ -42,6 +42,7 @@ import {
   messageEvidenceDigestInput,
   messageProvenance,
 } from "@t3tools/provider-core/server/messageProvenance";
+import { canReplayPrompt } from "@t3tools/provider-core/server/conversationEvidence";
 import {
   formatComposerContextReference,
   projectComposerContextForProvider,
@@ -75,15 +76,17 @@ import {
   type SearchReceipt,
 } from "./persistence.ts";
 import * as HolographicMemory from "./HolographicMemory.ts";
+import { selectedFactSearchScoring } from "./factSearchScoring.ts";
 import { projectMemorySearchTokens } from "./holographicScoring.ts";
+import { RECALL_PLAN_MAX_CANDIDATES, selectedRecallPlan } from "./recallPlan.ts";
 import {
   rankRecallCandidates,
+  recallMessageText,
   recallTerms,
   recallTrigger,
   RECALL_CANDIDATE_LIMIT,
   RECALL_MAX_FACTS,
-  RECALL_MESSAGE_CHARS,
-  type TermStats,
+  type RecallVocabulary,
 } from "./recallRelevance.ts";
 import { conflictHints } from "./knowledgeConflicts.ts";
 import { DeliveryScrubRunner } from "./deliveryScrubSchedule.ts";
@@ -341,6 +344,8 @@ const make = Effect.gen(function* () {
   );
   const store = yield* makeStore;
   const holographic = yield* HolographicMemory.HolographicMemory;
+  const planRecall = yield* selectedRecallPlan;
+  const scoreFactSearch = yield* selectedFactSearchScoring;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threads = yield* ThreadSearch.ThreadSearch;
@@ -386,7 +391,7 @@ const make = Effect.gen(function* () {
     const excluded = new Set(rolledBack.map((row) => row.messageId));
     const messages = new Map(
       projection?.messages
-        .filter((message) => !excluded.has(message.id))
+        .filter((message) => canReplayPrompt(message) && !excluded.has(message.id))
         .map((message) => [message.id, message]),
     );
     return yield* Effect.forEach(
@@ -1315,15 +1320,36 @@ const make = Effect.gen(function* () {
       if (scored.state === "unavailable")
         return { messages, facts: { state: "unavailable", reason: "kernel_unavailable" } };
       const snapshots = new Map(eligible.map((fact) => [fact.id, fact]));
-      const matches = scored.scores.flatMap((score) => {
+      const selectedScores = scoreFactSearch
+        ? yield* scoreFactSearch(
+            input.projectId,
+            scored.scores.map((score) => ({
+              lexical: score.fts,
+              holographic: score.holographic,
+              tokenOverlap: score.tokenOverlap,
+              trust: snapshots.get(ProjectFactId.make(score.id))!.trust,
+              temporalDecay: score.decay,
+              reinforcement: score.reinforcement,
+            })),
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectKnowledgeError({ reason: "scoring", projectId: input.projectId, cause }),
+            ),
+          )
+        : undefined;
+      const matches = scored.scores.flatMap((score, index) => {
         const fact = snapshots.get(ProjectFactId.make(score.id));
         if (!fact) return [];
+        const combined = selectedScores?.[index] ?? score.score;
         return [
           {
             factId: fact.id,
             revision: fact.revision,
             updatedAt: fact.updatedAt,
-            scoreMillionths: score.scoreMillionths,
+            scoreMillionths: selectedScores
+              ? Math.round(combined * 1_000_000)
+              : score.scoreMillionths,
             score: {
               holographic: score.holographic,
               lexical: score.fts,
@@ -1331,7 +1357,7 @@ const make = Effect.gen(function* () {
               temporalDecay: score.decay,
               reinforcement: score.reinforcement,
               trust: fact.trust,
-              combined: score.score,
+              combined,
             },
           },
         ];
@@ -1539,7 +1565,7 @@ const make = Effect.gen(function* () {
       if (factBytes < RECALL_MIN_BYTES)
         return yield* note({ _tag: "Skipped", reason: "no_budget" });
       const lookup = Effect.gen(function* () {
-        const text = input.query.slice(0, RECALL_MESSAGE_CHARS);
+        const text = recallMessageText(input.query);
         const messageTokens = yield* store
           .tokenize([text])
           .pipe(Effect.mapError(storageError(input.projectId)));
@@ -1547,6 +1573,7 @@ const make = Effect.gen(function* () {
         const seen = yield* store
           .seenFactIds(input.projectId, input.threadId, input.turn)
           .pipe(Effect.mapError(storageError(input.projectId)));
+        const candidateLimit = input.candidateLimit ?? RECALL_CANDIDATE_LIMIT;
         const candidates = yield* store
           .recallCandidates(
             input.projectId,
@@ -1554,7 +1581,9 @@ const make = Effect.gen(function* () {
             0.5,
             input.threadId,
             [...seen],
-            input.candidateLimit ?? RECALL_CANDIDATE_LIMIT,
+            planRecall === undefined
+              ? candidateLimit
+              : Math.min(candidateLimit, RECALL_PLAN_MAX_CANDIDATES),
           )
           .pipe(Effect.mapError(storageError(input.projectId)));
         const active = candidates.facts.flatMap((fact) =>
@@ -1572,12 +1601,15 @@ const make = Effect.gen(function* () {
         const counted = yield* store
           .termStats([...allTerms], input.projectId)
           .pipe(Effect.mapError(storageError(input.projectId)));
-        const stats: TermStats = {
+        const stats: RecallVocabulary = {
           corpusSize: counted.corpusSize,
           docs: (term) => counted.docs.get(term) ?? 0,
           tokenize,
         };
-        const ranked = rankRecallCandidates(input.query, active, stats);
+        const ranked =
+          planRecall === undefined
+            ? rankRecallCandidates(input.query, active, stats)
+            : yield* planRecall(input.projectId, input.query, active, stats);
         const top = ranked.slice(0, 5).map((match) => ({ factId: match.fact.id }));
         const selections = [];
         const sourcesByKey = new Map<string, ProjectKnowledgeSource>();

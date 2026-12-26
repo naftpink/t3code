@@ -1,5 +1,15 @@
 /** The dev server's proxy and the server's dev 404 handler must share prefixes to avoid index.html responses or redirect loops. */
-export const DEV_PROXIED_PATH_PREFIXES = ["/api", "/oauth", "/.well-known", "/ws", "/mcp"] as const;
+export const DEV_PROXIED_PATH_PREFIXES = [
+  "/api",
+  "/oauth",
+  "/.well-known",
+  "/ws",
+  "/mcp",
+  "/federation/provider-plugins.json",
+  "/federation/feature-plugins.json",
+  "/federation/installed",
+  "/federation/t3_api",
+] as const;
 
 export const DESKTOP_FRONTEND_HEADER = "x-t3code-desktop-frontend";
 export const DESKTOP_FRONTEND_KEY = "x-t3code-frontend-key";

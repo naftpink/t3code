@@ -1,14 +1,16 @@
 import { ProviderDriverKind } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@rstest/core";
 
 import {
   BUILT_IN_PROVIDER_PLUGIN_ID,
   PROVIDER_PLUGIN_API_VERSION,
   decodeProviderPluginSelection,
   planProviderOwnership,
+  resolveRemoteProviderRelease,
   validateProviderPluginIdentity,
   validateProviderReleaseCompatibility,
+  validateRemoteProviderUrl,
   type ProviderOwnership,
   type ProviderPluginRelease,
   type ProviderPluginSelection,
@@ -16,6 +18,8 @@ import {
 
 const fixtureDriver = ProviderDriverKind.make("fixtureProvider");
 const grokDriver = ProviderDriverKind.make("grok");
+const codexDriver = ProviderDriverKind.make("codex");
+const claudeDriver = ProviderDriverKind.make("claudeAgent");
 
 const release = (overrides: Partial<ProviderPluginRelease> = {}): ProviderPluginRelease => ({
   format: 1,
@@ -37,6 +41,60 @@ const selection = (releases: ReadonlyArray<ProviderPluginRelease>): ProviderPlug
 });
 
 describe("provider release selection", () => {
+  it("loads an opt-in proxy preparation with presets without claiming either driver", () => {
+    const preparation = {
+      localId: "route",
+      version: "1",
+      order: 100,
+      optIn: true,
+      presets: true,
+      driverKinds: [codexDriver, claudeDriver],
+      configFields: ["setupMode", "launchArgs", "customModels"],
+      environmentNames: [
+        "T3_CLI_PROXY_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "OPENAI_BASE_URL",
+        "ACCESS_TOKEN",
+        "T3CODE_CODEX_LAUNCH_ARGS",
+        "T3CODE_CLAUDE_PIN_ROUTE",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+      ],
+    };
+    const decoded = decodeProviderPluginSelection({
+      format: 1,
+      plugins: [
+        {
+          enabled: true,
+          release: {
+            ...release(),
+            format: 2,
+            providers: [],
+            preparations: [preparation],
+          },
+        },
+      ],
+    });
+    expect(decoded.plugins[0]?.release).toMatchObject({
+      providers: [],
+      preparations: [preparation],
+    });
+    expect(planProviderOwnership(decoded, [], [codexDriver, claudeDriver])).toEqual(
+      [codexDriver, claudeDriver].map((driverKind) => ({
+        pluginId: BUILT_IN_PROVIDER_PLUGIN_ID,
+        localId: driverKind,
+        driverKind,
+      })),
+    );
+  });
+
   it("decodes a new provider and retains disabled release reservations", () => {
     const input = {
       format: 1,
@@ -49,7 +107,7 @@ describe("provider release selection", () => {
   });
 
   it.each([
-    { ...release(), format: 2 },
+    { ...release(), format: 3 },
     { ...release(), pluginId: " example/provider" },
     { ...release(), pluginId: "../provider" },
     { ...release(), releaseId: "" },
@@ -85,6 +143,83 @@ describe("provider release selection", () => {
         Error,
       );
     }
+  });
+});
+
+describe("remote provider releases", () => {
+  const source = "https://publisher.example/releases/v1/provider.json";
+
+  it("resolves relative entries and preserves independent artifact origins", () => {
+    const descriptor = release({
+      format: 2,
+      artifacts: {
+        node: { entry: "./node/mf-manifest.json", expose: "./provider" },
+        web: { entry: "https://WEB.example:443/v1/mf-manifest.json", expose: "./provider" },
+      },
+    });
+
+    expect(resolveRemoteProviderRelease(descriptor, source)).toEqual({
+      ...descriptor,
+      artifacts: {
+        node: {
+          entry: "https://publisher.example/releases/v1/node/mf-manifest.json",
+          expose: "./provider",
+        },
+        web: { entry: "https://web.example/v1/mf-manifest.json", expose: "./provider" },
+      },
+    });
+    expect(
+      resolveRemoteProviderRelease(
+        {
+          ...descriptor,
+          artifacts: { ...descriptor.artifacts, node: { entry: "../node.json", expose: "./node" } },
+        },
+        "http://localhost:3101/releases/provider.json",
+      ).artifacts.node.entry,
+    ).toBe("http://localhost:3101/node.json");
+  });
+
+  it("rejects unknown descriptor fields and unsafe entries in either target", () => {
+    const descriptor = release();
+    expect(() =>
+      resolveRemoteProviderRelease({ ...descriptor, permissions: [] }, source),
+    ).toThrow();
+    for (const target of ["node", "web"] as const) {
+      for (const entry of [
+        "http://cdn.example/manifest.json",
+        "./manifest.json#",
+        "//user@cdn.example/manifest.json",
+      ]) {
+        expect(() =>
+          resolveRemoteProviderRelease(
+            {
+              ...descriptor,
+              artifacts: {
+                ...descriptor.artifacts,
+                [target]: { ...descriptor.artifacts[target], entry },
+              },
+            },
+            source,
+          ),
+        ).toThrow();
+      }
+    }
+  });
+
+  it.each([
+    "./provider.json",
+    "file:///provider.json",
+    "https:publisher.example/provider.json",
+    "https:///publisher.example/provider.json",
+    "https://user:password@publisher.example/provider.json",
+    "https://@publisher.example/provider.json",
+    "https://*.publisher.example/provider.json",
+    "https://publisher.example;script-src/provider.json",
+    "https://publisher.example/provider.json#",
+    "https://publisher.example\\provider.json",
+    "http://localhost.publisher.example/provider.json",
+  ])("rejects an unsafe source URL %s", (url) => {
+    expect(() => validateRemoteProviderUrl(url)).toThrow();
   });
 });
 

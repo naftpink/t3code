@@ -1,8 +1,10 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, rs } from "@rstest/core";
 
 import { useClosedViewStore } from "./closedViewStore";
+import { reopenClosedView } from "./reopenClosedView";
+
 import {
   hostRightPanel,
   isPreviewFileSurface,
@@ -42,6 +44,125 @@ async function reloadRightPanelStore() {
 }
 
 describe("rightPanelStore", () => {
+  it("retains a missing contribution across reload but rejects malformed panel metadata", async () => {
+    const saved = {
+      kind: "plugin-panel",
+      id: "plugin-panel:example%2Fpane",
+      contributionId: "example/pane",
+      title: "Inspect",
+    };
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        [scopedThreadKey(refA)]: {
+          isOpen: true,
+          activeSurfaceId: saved.id,
+          surfaces: [
+            { kind: "diff", id: "diff" },
+            saved,
+            { ...saved, contributionId: "" },
+            { ...saved, contributionId: "other", title: " " },
+            { ...saved, contributionId: "\ud800" },
+          ],
+        },
+      },
+    });
+    useRightPanelStore.setState(migrated);
+    await reloadRightPanelStore();
+    const { byThreadKey } = useRightPanelStore.getState();
+    expect(selectActiveRightPanelSurface(byThreadKey, refA)).toEqual(saved);
+    expect(selectThreadRightPanelState(byThreadKey, refA).surfaces).toHaveLength(2);
+    useRightPanelStore.getState().reconcileFileSurfaces(refA, false);
+    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe("diff");
+  });
+
+  it("only returns to the opening workspace panel while its child stays in front", async () => {
+    const store = useRightPanelStore.getState();
+    const child = ThreadId.make("child");
+    const active = () =>
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)?.id;
+    const origin = store.openPluginPanel(refA, "example/pane", "Inspect")!;
+    store.openFile(refA, "src/math.ts");
+    const reveal = () => {
+      store.activateSurface(refA, origin.id);
+      store.openThread(refA, child, origin.id);
+    };
+    reveal();
+    store.closeSurface(refA, "thread:child");
+    expect(active()).toBe(origin.id);
+
+    reveal();
+    store.activateSurface(refA, "file:src/math.ts");
+    store.activateSurface(refA, "thread:child");
+    store.closeSurface(refA, "thread:child");
+    expect(active()).toBe("file:src/math.ts");
+
+    reveal();
+    await reloadRightPanelStore();
+    store.closeSurface(refA, "thread:child");
+    expect(active()).toBe("file:src/math.ts");
+
+    reveal();
+    store.closeSurface(refA, origin.id);
+    store.closeSurface(refA, "thread:child");
+    expect(active()).toBe("file:src/math.ts");
+  });
+
+  it("preserves a child preview's owner when its view is hosted and reopened in the parent", async () => {
+    const unhost = hostRightPanel(refB, refA);
+    const handle = { sessionId: "child-session", incarnation: "child-incarnation" };
+    useRightPanelStore.getState().openPluginPreview(refB, handle, "Child screen");
+    const surface = selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)!;
+    expect(surface).toMatchObject({
+      kind: "plugin-preview",
+      ownerThreadId: refB.threadId,
+      target: handle,
+    });
+    useRightPanelStore.getState().closeSurface(refA, surface.id);
+    const closed = useClosedViewStore.getState().entries[0]!;
+    unhost();
+    const openPreview = rs.fn();
+    expect(await reopenClosedView(closed, { openPreview, workspaceAvailable: false })).toBe(true);
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual(
+      surface,
+    );
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refB),
+    ).toBeNull();
+    expect(openPreview).not.toHaveBeenCalled();
+  });
+
+  it("persists only plugin preview handles and reopens the same scoped view without replay", async () => {
+    const store = useRightPanelStore.getState();
+    const target = {
+      sessionId: "same-session",
+      incarnation: "first",
+      receipt: "private",
+      bytes: [1, 2],
+    };
+    const otherEnvironment = scopeThreadRef(EnvironmentId.make("env-2"), refA.threadId);
+    store.openPluginPreview(refA, target, "First screen");
+    store.openPluginPreview(otherEnvironment, target, "Second environment");
+    const first = selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)!;
+    expect(first).toMatchObject({
+      kind: "plugin-preview",
+      target: { sessionId: target.sessionId, incarnation: target.incarnation },
+    });
+    expect(JSON.stringify(first)).not.toContain("receipt");
+    expect(JSON.stringify(first)).not.toContain("bytes");
+    await reloadRightPanelStore();
+    useRightPanelStore.getState().closeSurface(refA, first.id);
+    const entry = useClosedViewStore.getState().entries[0]!;
+    const openPreview = rs.fn();
+    expect(await reopenClosedView(entry, { openPreview, workspaceAvailable: false })).toBe(true);
+    expect(openPreview).not.toHaveBeenCalled();
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual(
+      first,
+    );
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, otherEnvironment),
+    ).toMatchObject({ title: "Second environment" });
+  });
+
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();
     const unhost = hostRightPanel(refB, refA);

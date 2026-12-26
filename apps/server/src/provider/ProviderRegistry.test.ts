@@ -5,7 +5,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
-import { describe, it, assert, expect } from "@effect/vitest";
+import { describe, it, assert, expect } from "effect-rstest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -442,6 +442,7 @@ function makeMutableServerSettingsService(
       start: Effect.void,
       ready: Effect.void,
       getSettings: Ref.get(settingsRef),
+      getSecretUseSnapshot: () => Effect.die("Unexpected interactive secret-use snapshot"),
       updateSettings: (patch) =>
         Effect.gen(function* () {
           const current = yield* Ref.get(settingsRef);
@@ -463,7 +464,9 @@ function makeMutableServerSettingsService(
           yield* PubSub.publish(changes, next);
           return next;
         }),
+      getThreadPolicyDefault: () => Effect.die("Unexpected thread policy read"),
       updateProjectMcpServer: () => Effect.die("Unexpected MCP server update"),
+      getFileIssue: Effect.undefined,
       withSettingsSnapshot: (use) => Ref.get(settingsRef).pipe(Effect.flatMap(use)),
       get streamChanges() {
         return Stream.fromPubSub(changes);
@@ -1259,6 +1262,59 @@ it.layer(
         ProviderRegistry.mergeProviderSnapshot(previousProvider, failedProvider).models,
         [...previousProvider.models],
       );
+    });
+
+    it("does not carry cached aliases or workspace models across a prepared route change", () => {
+      const model = {
+        slug: "vendor/model",
+        name: "vendor/model",
+        isCustom: false,
+        capabilities: null,
+      };
+      const direct = {
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: ProviderDriverKind.make("codex"),
+        status: "ready",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        checkedAt: "2026-10-30T00:00:00.000Z",
+        version: "1.0.0",
+        models: [{ ...model, aliases: ["alias"], isDefault: true }],
+        workspaceSnapshots: [
+          {
+            cwd: "/fixture",
+            checkedAt: "2026-10-30T00:00:00.000Z",
+            models: [{ ...model, slug: "workspace/direct" }],
+            slashCommands: [],
+            skills: [],
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+        continuation: { groupKey: "direct" },
+      } satisfies ServerProvider;
+      const { workspaceSnapshots: _old, ...account } = direct;
+      const prepared = {
+        ...account,
+        models: [model],
+        continuation: { groupKey: "prepared" },
+        preparationCatalog: { selection: "example/preparation#office", endpoint: 1, modelCount: 1 },
+      } satisfies ServerProvider;
+      const merged = ProviderRegistry.mergeProviderSnapshot(direct, prepared);
+      assert.deepEqual(merged.models, [model]);
+      assert.isUndefined(merged.workspaceSnapshots);
+      const refreshed = ProviderRegistry.mergeProviderSnapshot(
+        {
+          ...prepared,
+          workspaceSnapshots: [{ ...direct.workspaceSnapshots[0]!, models: [model] }],
+        },
+        { ...prepared, models: [{ ...model, slug: "vendor/new" }] },
+      );
+      assert.isUndefined(refreshed.workspaceSnapshots?.[0]?.models);
+      assert.isTrue(refreshed.workspaceSnapshots?.[0]?.modelsPending);
+      const restored = ProviderRegistry.mergeProviderSnapshot(merged, direct);
+      assert.deepEqual(restored.models, direct.models);
     });
 
     it("marks a ready catalog retained for one failed check", () => {
