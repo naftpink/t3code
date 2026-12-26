@@ -1,6 +1,6 @@
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@rstest/core";
 
 import {
   buildReviewSubmission,
@@ -58,6 +58,7 @@ const row = (fields: Record<string, unknown>) => ({
   url: "https://github.com/pingdotgg/t3code/pull/1",
   author: null,
   headRefName: "feat/page",
+  headRefOid: "0123456789abcdef0123456789abcdef01234567",
   baseRefName: "main",
   state: "OPEN",
   isDraft: false,
@@ -388,6 +389,7 @@ describe("pull request detail decoding", () => {
             headRefName: "feat/detail",
             baseRefName: "main",
             headRefOid: "abc123",
+            baseRefOid: "def456",
             isCrossRepository: false,
             maintainerCanModify: true,
             headRepositoryOwner: null,
@@ -407,6 +409,7 @@ describe("pull request detail decoding", () => {
               nodes: [
                 {
                   commit: {
+                    oid: "abc123",
                     statusCheckRollup: {
                       contexts: {
                         nodes: rollup,
@@ -426,6 +429,29 @@ describe("pull request detail decoding", () => {
     rollup: ReadonlyArray<Record<string, unknown>>,
     pullRequest?: Record<string, unknown>,
   ) => expectSuccess(decodePullRequestCoreJson(coreJson(rollup, pullRequest)));
+
+  it("attributes checks only to full commit ids the same reply named", () => {
+    const rollupAt = (oid: string) => ({
+      commits: {
+        nodes: [
+          {
+            commit: {
+              oid,
+              statusCheckRollup: {
+                contexts: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+              },
+            },
+          },
+        ],
+      },
+    });
+    const target = "b".repeat(40);
+    expect(
+      detailOf([], { ...rollupAt(target), baseRefOid: "c".repeat(40) }).checksRevisions,
+    ).toEqual({ targetSha: target, baseSha: "c".repeat(40) });
+    expect(detailOf([], rollupAt(target)).checksRevisions).toEqual({ targetSha: target });
+    expect(detailOf([], { baseRefOid: "c".repeat(40) })).not.toHaveProperty("checksRevisions");
+  });
 
   it.each([
     [{}, true],
@@ -1231,6 +1257,7 @@ describe("pull request watch fingerprints", () => {
         nodes: [
           {
             commit: {
+              oid: "abc123",
               statusCheckRollup: {
                 contexts: {
                   checkRunCountsByState: [

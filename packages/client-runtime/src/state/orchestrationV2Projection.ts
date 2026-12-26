@@ -255,7 +255,7 @@ function upsertVisibleTurnItem(
   ) {
     if (previous.item === item) return rows;
     if (previous.item.ordinal === item.ordinal) {
-      return replaceProjectionArrayItem(rows, index, { ...next, position: previous.position });
+      return replaceProjectionArrayItem(rows, index, { ...previous, item });
     }
   }
   if (
@@ -337,6 +337,15 @@ export function restoreCachedProjectionVisibility(
     : { ...projection, visibleTurnItems };
 }
 
+function preserveThreadPolicy(
+  current: OrchestrationV2ThreadProjection["thread"],
+  snapshot: OrchestrationV2ThreadProjection["thread"],
+) {
+  return current.policy === undefined || current.policy === snapshot.policy
+    ? snapshot
+    : { ...snapshot, policy: current.policy };
+}
+
 export function applyOrchestrationV2ProjectionEvent(
   projection: OrchestrationV2ThreadProjection | null,
   event: OrchestrationV2DomainEvent,
@@ -348,6 +357,8 @@ export function applyOrchestrationV2ProjectionEvent(
   const latestLocalTurnOrdinal = options?.latestLocalTurnOrdinal;
   const base = event.cleanup === true ? projection : { ...projection, updatedAt: event.occurredAt };
   switch (event.type) {
+    case "thread.policy-summary-bound":
+      return { ...base, thread: { ...projection.thread, policy: event.payload.policy } };
     case "thread.pull-request-link-updated":
       return {
         ...projection,
@@ -371,18 +382,22 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.model-selection-updated":
     case "thread.provider-switched":
     case "thread.guest-share-updated":
-      return { ...base, thread: event.payload };
+      return { ...base, thread: preserveThreadPolicy(projection.thread, event.payload) };
     // Reordering and PR refreshes keep the orchestrator's activity time, as the server does.
     case "thread.active-reordered":
     case "thread.pull-request-synced":
     case "thread.issue-synced":
-      return { ...base, thread: event.payload, updatedAt: event.payload.updatedAt };
+      return {
+        ...base,
+        thread: preserveThreadPolicy(projection.thread, event.payload),
+        updatedAt: event.payload.updatedAt,
+      };
     // Visited tracking, tags and tool overrides are not activity: skip the updatedAt bump.
     case "thread.visited":
     case "thread.tags-updated":
     case "thread.tool-overrides-updated":
     case "thread.marked-unread":
-      return { ...projection, thread: event.payload };
+      return { ...projection, thread: preserveThreadPolicy(projection.thread, event.payload) };
     case "thread.visit-recorded":
       return {
         ...projection,
@@ -393,10 +408,23 @@ export function applyOrchestrationV2ProjectionEvent(
       // Lifecycle updates carry the run as it was when the turn started. What the run returned
       // is written by its own event, and an update without it must not take it away.
       const known = base.runs.find((run) => run.id === event.payload.id);
-      const run =
-        event.payload.output === undefined && known?.output !== undefined
-          ? { ...event.payload, output: known.output }
-          : event.payload;
+      // Only creation and explicit release change ownership. Lifecycle events may carry
+      // a stale owner or omit it, and a different thread or message cannot inherit it.
+      let run = event.payload;
+      if (known !== undefined) {
+        const { policyWork: _policyWork, ...unowned } = run;
+        run = {
+          ...unowned,
+          ...(known.threadId === run.threadId &&
+          known.userMessageId === run.userMessageId &&
+          known.policyWork !== undefined
+            ? { policyWork: known.policyWork }
+            : {}),
+          ...(run.output === undefined && known.output !== undefined
+            ? { output: known.output }
+            : {}),
+        };
+      }
       const next = { ...base, runs: upsertEntity(base.runs, run) };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";
@@ -415,6 +443,15 @@ export function applyOrchestrationV2ProjectionEvent(
               }
             : run,
         ),
+      };
+    case "run.policy-released":
+      return {
+        ...base,
+        runs: base.runs.map((run) => {
+          if (run.id !== event.payload.runId) return run;
+          const { policyWork: _policyWork, ...released } = run;
+          return released;
+        }),
       };
     case "run.output-submitted":
       return {

@@ -31,7 +31,7 @@ the version.
 - Runs lint, typecheck, and tests alongside artifact builds. Publishing waits for every check.
 - Reads the shared production T3 Connect relay URL and Clerk client configuration before packaging clients.
 - Builds the platform-independent JS (server bundle, web client, Electron main) once in the `build_bundle` job and hands it to every platform job as the `js-bundle` artifact; the platform jobs only package it, so no runner rebuilds it.
-- Builds six desktop artifacts in parallel for both channels, each as its own job (`desktop_<platform>_<arch>`, one call of `release-desktop.yml`), gated only on the bundle. macOS and Linux targets build on hardware of their own architecture. Both Windows targets build and sign (with jsign) on a Linux runner, which packages faster than Windows runners, and a Windows job of the target's architecture (`windows-2025` or `windows-11-arm`, the `verify_runner`) runs the packaged natives and the CLI archive. The Windows jobs embed the same-arch Linux CLI archive as the WSL runtime and wait for that artifact partway through, not for the whole Linux job:
+- Builds six desktop artifacts in parallel for both channels, each as its own job (`desktop_<platform>_<arch>`, one call of `release-desktop.yml`), gated only on the bundle. macOS and Linux targets build on hardware of their own architecture. Both Windows targets build and sign (with jsign) on a Linux runner, which packages faster than Windows runners, and a Windows job of the target's architecture (`windows-2025` or `windows-11-arm`) runs the packaged natives and the CLI archive. The Windows jobs embed the same-arch Linux CLI archive as the WSL runtime and wait for that artifact partway through, not for the whole Linux job:
   - macOS `arm64` DMG
   - macOS `x64` DMG
   - Linux `x64` and `arm64` AppImage and `.deb`, from one electron-builder run. The `.deb` updates in the app through electron-updater, which installs it with `dpkg`.
@@ -61,11 +61,20 @@ the version.
 
 ## Fork desktop releases
 
-`fork-release.yml` packages macOS and Linux for x64 and arm64, and Windows for x64,
-on GitHub-hosted runners. A push to `main` publishes a `v<version>-nightly.<date>.<run>`
-prerelease in the fork. The bundled updater follows that repository's Nightly feed.
-Manual dispatch defaults to packaging only; enable `publish` to publish the selected ref.
-Release runs share a queue across refs because every ref updates the same Nightly feed.
+`fork-release.yml` packages macOS and Linux for x64 and arm64, and Windows for x64.
+In `ScriptedAlchemy/t3code`, owner-triggered Apple silicon builds use the
+`macbook-pro` runner. PR validation also requires the owner's PR from this
+repository. Intel builds run on `macos-26-intel`. Other forks use GitHub-hosted
+runners. A push to `main` requests a `v<version>-nightly.<date>.<run>`
+prerelease in the fork. The running release finishes while newer pushes replace
+the pending run. The bundled updater follows that repository's Nightly feed.
+Manual dispatch defaults to packaging only. Select `main` and enable `publish` to
+publish a release. Other refs can only validate packaging.
+Before publication, the workflow verifies a GitHub build attestation that covers
+every release asset, including `SHA256SUMS`. Use the command in the release notes
+to verify a download against the workflow and source commit. A retry can repair
+the feed only when the published files match the verified inventory and no newer
+Nightly has shipped.
 Failed nightlies triggered by a push to `main` retry unsuccessful jobs up to twice,
 reusing successful builds. A cancelled or superseded nightly is not retried.
 No npm, mobile, relay, or hosted web deployment runs in this workflow.

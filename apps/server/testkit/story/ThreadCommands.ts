@@ -4,6 +4,7 @@ import {
   IsoDateTime,
   type MessageId,
   type ModelSelection,
+  type OrchestrationMessageContext,
   type OrchestrationV2Command,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Notification,
@@ -102,6 +103,7 @@ const delegatedTask = (
   );
 
 interface SendOptions {
+  readonly context?: OrchestrationMessageContext;
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly createdBy?: "user" | "agent";
@@ -131,6 +133,7 @@ const dispatchMessage = (
   messageId: ctx.nextMessageId(prefix),
   text,
   attachments: [...(options.attachments ?? [])],
+  ...(options.context === undefined ? {} : { context: options.context }),
   ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
   ...(options.senderThreadId === undefined ? {} : { senderThreadId: options.senderThreadId }),
   ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),
@@ -292,14 +295,17 @@ export const Thread = {
 
   interrupt: (
     threadId: ThreadId,
-    options: { readonly holdQueue?: boolean } = {},
+    options: { readonly holdQueue?: boolean; readonly queued?: number | RunId } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "run.interrupt",
     threadId,
     build: Effect.fn("Story.Thread.interrupt")(function* (ctx, tid) {
+      const projection = yield* projectionOf(ctx.orchestrator, tid);
       const runId = yield* orFail(
-        activeRunId(yield* projectionOf(ctx.orchestrator, tid)),
+        options.queued === undefined
+          ? activeRunId(projection)
+          : queuedRunId(projection, options.queued),
         `Thread.interrupt: ${tid} has no run to interrupt`,
       );
       return {
@@ -378,6 +384,7 @@ export const Thread = {
       readonly text: string;
       readonly modelSelection?: ModelSelection;
       readonly attachments?: ReadonlyArray<ChatAttachment>;
+      readonly createdBy?: "user" | "agent";
     },
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -396,6 +403,7 @@ export const Thread = {
         text: input.text,
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
         ...(input.attachments === undefined ? {} : { attachments: [...input.attachments] }),
+        ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
       };
     }),
   }),

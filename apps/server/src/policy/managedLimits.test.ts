@@ -1,5 +1,5 @@
 import type { ManagedPolicyDocument } from "@t3tools/contracts";
-import { assert, it } from "@effect/vitest";
+import { assert, it } from "effect-rstest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as PlatformError from "effect/PlatformError";
@@ -253,6 +253,20 @@ it.effect(
     const portFree = { ...NetService.make(), canListenOnHost: () => Effect.succeed(true) };
     const portHeld = { ...portFree, canListenOnHost: () => Effect.succeed(false) };
     return Effect.gen(function* () {
+      // The desktop app moves a server whose port is taken, so it must not see a policy refusal.
+      const taken = yield* ManagedLimits.closeTailscaleServeTo(desktopAndLocal, {
+        host: "127.0.0.1",
+        port: 3773,
+        desktop: true,
+      }).pipe(
+        Effect.provideService(NetService.NetService, portHeld),
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() => Effect.die("Tailscale was asked")),
+        ),
+        Effect.flip,
+      );
+      assert.equal(taken._tag, "PortInUseError");
       // A route that shares the port with this server's stays, as does one to another loopback
       // address on the same port; a TCP forward here goes too.
       for (const mount of ["/t3", "/"]) {

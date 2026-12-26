@@ -3,7 +3,7 @@ import * as NodeHttp from "node:http";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, it } from "effect-rstest";
 import {
   AuthOrchestrationReadScope,
   AuthSessionId,
@@ -82,6 +82,7 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import { eventStreamResponse } from "../src/eventStreamResponse.ts";
+import * as FeatureRuntime from "../src/plugins/FeatureRuntime.ts";
 import * as ServerHttp from "../src/http.ts";
 import * as CommandOutputHub from "../src/orchestration-v2/CommandOutputHub.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
@@ -988,7 +989,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
                 currentSession: connection.session,
                 settingsClient: connection.settingsClient,
                 directFileAttachments: connection.directFileAttachments,
-              }),
+              }).pipe(Layer.provide(FeatureRuntime.layerEmpty)),
               Ws.layerServerLifecycleAndTelemetryWsRpc(connection.session.sessionId),
               Ws.layerOrchestrationReadWsRpc,
               Ws.layerOrchestrationDispatchWsRpc({

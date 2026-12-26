@@ -4,16 +4,23 @@ import {
   SecretRequestError,
   ThreadId,
   TurnItemId,
+  type SecretProviderDescriptor,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@rstest/core";
 
 import {
+  configuredSecretSources,
+  secretProviderCatalog,
   secretRequestAnswerInput,
+  secretRequestBrowserTarget,
   secretRequestDisplay,
   secretRequestFailureMessage,
   secretRequestLink,
+  secretRequestPrivacyLabel,
   secretRequestPrivacyNote,
+  secretRequestReference,
   secretRequestReasonParts,
+  secretRequestSaveLabel,
   secretRequestSources,
 } from "./secretRequest.ts";
 
@@ -25,6 +32,24 @@ describe("secretRequestDisplay", () => {
     });
     expect(secretRequestDisplay({ secretStatus: "saved" }, "inherited")).toMatchObject({
       outcome: "saved",
+    });
+  });
+
+  it("says why a saved request can no longer be used, so the user knows to ask again", () => {
+    expect(secretRequestDisplay({ secretStatus: "cancelled", secretEnd: "used" }, "local")).toEqual(
+      { kind: "ended", end: "used", label: "Used by the agent" },
+    );
+    expect(
+      secretRequestDisplay({ secretStatus: "cancelled", secretEnd: "expired" }, "local"),
+    ).toEqual({ kind: "ended", end: "expired", label: "Expired. Ask again for a fresh one" });
+    expect(
+      secretRequestDisplay({ secretStatus: "cancelled", secretEnd: "revoked" }, "local"),
+    ).toEqual({ kind: "ended", end: "revoked", label: "Revoked. Ask again for a fresh one" });
+    // A card closed before it was answered keeps the plain "ended" copy.
+    expect(secretRequestDisplay({ secretStatus: "cancelled" }, "local")).toEqual({
+      kind: "answered",
+      outcome: "ended",
+      label: "Request ended",
     });
   });
 });
@@ -187,6 +212,49 @@ describe("secretRequestFailureMessage", () => {
   });
 });
 
+describe("browser fill cards", () => {
+  const item = {
+    url: "https://account.example.test",
+    reason: "Sign in at https://unrelated.example.test",
+    browserUse: { origin: "https://account.example.test", fieldName: "Password" } as never,
+  };
+
+  it("shows what the host observed instead of what the agent wrote", () => {
+    expect(secretRequestBrowserTarget(item)).toEqual([
+      { label: "Website", value: "https://account.example.test" },
+      { label: "Field", value: "Password" },
+    ]);
+    expect(secretRequestLink(item)?.host).toBe("account.example.test");
+    expect(secretRequestReasonParts(item).link?.host).toBe("account.example.test");
+  });
+
+  it("asks for approval of one fill and never claims the value is stored", () => {
+    expect(secretRequestSaveLabel(item)).toBe("Approve fill");
+    expect(secretRequestPrivacyNote(item)).toContain(
+      "the website and the agent can read the value",
+    );
+    expect(secretRequestPrivacyLabel(item)).toBe("Sent to the website");
+    expect(secretRequestDisplay({ ...item, secretStatus: "saved" }, "local")).toMatchObject({
+      label: "Approved for one browser fill",
+    });
+    for (const [secretEnd, label] of [
+      ["expired", "Time ran out for this browser fill. The agent can ask again"],
+      ["revoked", "The page or request changed. The agent can ask again"],
+    ] as const)
+      expect(
+        secretRequestDisplay({ ...item, secretStatus: "cancelled", secretEnd }, "local"),
+      ).toMatchObject({ kind: "ended", label });
+    expect(
+      secretRequestDisplay(
+        { ...item, secretStatus: "cancelled", secretEnd: "used", fillUncertain: true },
+        "local",
+      ),
+    ).toMatchObject({ label: "Sent to the website, but it may not have been accepted" });
+    expect(secretRequestSaveLabel({})).toBe("Save securely");
+    expect(secretRequestBrowserTarget({})).toEqual([]);
+  });
+});
+
 describe("secretRequestSources", () => {
   const onePassword = SecretProviderId.make("1password");
   const providers = {
@@ -231,5 +299,52 @@ describe("secretRequestSources", () => {
         { type: "reference", source, reference: "op://vault/item/field" },
       ),
     ).toBeNull();
+  });
+
+  it("uses each environment's authoritative catalog and retains unavailable references without enabling them", () => {
+    const id = SecretProviderId.make("work");
+    const kind = SecretProviderKind.make("remote_vault");
+    const descriptor: SecretProviderDescriptor = {
+      kind,
+      label: "Remote vault",
+      available: true,
+      configFields: [],
+      referencePlaceholder: "vault://item",
+      invalidReferenceMessage: "Choose an item.",
+    };
+    const configured = {
+      [id]: { kind, label: "Work", config: { privateState: "not-a-client-authority" } },
+    };
+    const first = { secretProviderCatalog: [descriptor] };
+    const second = { secretProviderCatalog: [{ ...descriptor, available: false }] };
+    const [source] = configuredSecretSources(configured, undefined, first);
+    expect(source).toMatchObject({
+      id,
+      kind,
+      available: true,
+      referencePlaceholder: "vault://item",
+    });
+    if (!source) throw new Error("expected the independent vault");
+    expect(secretRequestReference(source, "vault://item")).toEqual({
+      provider: id,
+      reference: "vault://item",
+    });
+    expect(secretRequestReference(source, "vault://item\nother")).toBeUndefined();
+    expect(configuredSecretSources(configured, undefined, second)).toEqual([]);
+    const [unavailable] = secretRequestSources(
+      { ...second, secretRequestReferences: true },
+      configured,
+    );
+    expect(unavailable).toMatchObject({ id, label: "Work", available: false });
+    if (!unavailable) throw new Error("expected the saved unavailable source");
+    expect(secretRequestReference(unavailable, "vault://item")).toBeUndefined();
+    expect(configuredSecretSources(providers, undefined, { secretProviderCatalog: [] })).toEqual(
+      [],
+    );
+    expect(secretProviderCatalog({ secretProviderCatalog: [] })).toEqual([]);
+    expect(secretProviderCatalog(undefined).some((entry) => entry.kind === "one_password")).toBe(
+      true,
+    );
+    expect(configured[id]?.config).toEqual({ privateState: "not-a-client-authority" });
   });
 });

@@ -54,10 +54,12 @@ import {
   providerTurnsTotal,
   withMetrics,
 } from "../observability/Metrics.ts";
+import { isCodexComputerUseSkillName } from "../provider/CodexComputerUse.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
+import * as PluginDataTools from "../plugins/PluginDataTools.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
@@ -87,6 +89,7 @@ import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
   endOrphanedNativeSubagent,
@@ -286,7 +289,21 @@ export interface ProviderSessionManagerV2Shape {
     Option.Option<ProviderAdapter.ProviderAdapterSessionRuntime>,
     ProviderSessionManagerV2Error
   >;
+  readonly getExactInterruptRuntime: (providerSessionId: ProviderSessionId) => Effect.Effect<
+    Option.Option<{
+      readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
+      readonly generation: string;
+    }>
+  >;
   readonly isLive: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
+  /**
+   * The id this session's agent presents on its tool calls for the thread. MCP callers carry this
+   * id as their `providerSessionId`; it is never the orchestrator's own provider session id.
+   */
+  readonly mcpCredentialFor: (input: {
+    readonly providerSessionId: ProviderSessionId;
+    readonly threadId: ThreadId;
+  }) => Effect.Effect<string | undefined>;
   readonly close: (
     providerSessionId: ProviderSessionId,
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
@@ -363,6 +380,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 
 interface LiveSessionEntry {
   readonly continuationKey: string | undefined;
+  readonly runtimeGeneration: string;
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
@@ -538,6 +556,7 @@ export const layerWithOptions = (
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
+      const pluginDataTools = yield* Effect.serviceOption(PluginDataTools.PluginDataTools);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
@@ -870,6 +889,9 @@ export const layerWithOptions = (
                   device: deviceToolsAvailable,
                   tools,
                 } = yield* agentAccessSettings(threadId);
+                const allowPeekaboo =
+                  mcpProject !== undefined &&
+                  !tools.disabledSkills.some(isCodexComputerUseSkillName);
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests", "issues"]);
@@ -907,6 +929,10 @@ export const layerWithOptions = (
                     resolved !== undefined &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
+                    (existing.peekaboo === undefined ||
+                      allowPeekaboo ===
+                        (existing.mcpProject !== undefined &&
+                          !existing.tools?.disabledSkills.some(isCodexComputerUseSkillName))) &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable &&
                     // A failed capability read cannot tell that the live credential is wrong.
@@ -956,6 +982,7 @@ export const layerWithOptions = (
                   );
                 const credential = yield* mcpSessionRegistry.issue({
                   threadId,
+                  allowPeekaboo,
                   providerInstanceId,
                   browserToolsAvailable,
                   capabilities,
@@ -965,6 +992,9 @@ export const layerWithOptions = (
                   ...credential.config,
                   subagent,
                   mcpProject,
+                  ...(Option.isSome(pluginDataTools) && {
+                    pluginDataTools: pluginDataTools.value.names,
+                  }),
                   ...gatewaySignInRequiredFor(threadId),
                   tools: yield* routeThroughGateway(
                     threadId,
@@ -1428,11 +1458,11 @@ export const layerWithOptions = (
                 driver: providerThread.driver,
                 providerInstanceId: providerThread.providerInstanceId,
                 occurredAt: now,
-                payload: {
+                payload: EventSink.withoutNativeHistory({
                   ...providerThread,
                   pendingBackgroundTasks: remaining,
                   updatedAt: now,
-                },
+                }),
               },
             ],
           });
@@ -2893,6 +2923,32 @@ export const layerWithOptions = (
               modelFamily: normalizeModelMetricLabel(model),
             },
           });
+        // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
+        const interrupt = <A>(
+          operation: "interrupt" | "interrupt-exact",
+          input: ProviderAdapter.ProviderAdapterInterruptInput,
+          effect: Effect.Effect<A, ProviderAdapter.ProviderAdapterError>,
+        ) =>
+          observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
+            Effect.andThen(
+              effect.pipe(
+                Effect.timeoutOrElse({
+                  duration: PROVIDER_INTERRUPT_TIMEOUT_MS,
+                  orElse: () =>
+                    Effect.fail(
+                      new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+                        driver: runtime.driver,
+                        providerThreadId: input.providerThread.id,
+                        providerTurnId: input.providerTurnId,
+                        timeoutMs: PROVIDER_INTERRUPT_TIMEOUT_MS,
+                      }),
+                    ),
+                }),
+                turnMetrics(operation),
+              ),
+            ),
+          );
+        const exactInterrupt = runtime.exactInterrupt;
         // A start, continuation or compaction keeps the session busy until its turn.terminal.
         const busyTurn = <E>(
           input: Pick<
@@ -3190,27 +3246,16 @@ export const layerWithOptions = (
               Effect.andThen(prepareTextCache(input.message.attachments)),
               Effect.andThen(runtime.steerTurn(input).pipe(turnMetrics("steer"))),
             ),
-          // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
-          interruptTurn: (input) =>
-            observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
-              Effect.andThen(
-                runtime.interruptTurn(input).pipe(
-                  Effect.timeoutOrElse({
-                    duration: PROVIDER_INTERRUPT_TIMEOUT_MS,
-                    orElse: () =>
-                      Effect.fail(
-                        new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
-                          driver: runtime.driver,
-                          providerThreadId: input.providerThread.id,
-                          providerTurnId: input.providerTurnId,
-                          timeoutMs: PROVIDER_INTERRUPT_TIMEOUT_MS,
-                        }),
-                      ),
-                  }),
-                  turnMetrics("interrupt"),
-                ),
-              ),
-            ),
+          interruptTurn: (input) => interrupt("interrupt", input, runtime.interruptTurn(input)),
+          ...(exactInterrupt === undefined
+            ? {}
+            : {
+                exactInterrupt: {
+                  canInterrupt: (input) => exactInterrupt.canInterrupt(input),
+                  interrupt: (input) =>
+                    interrupt("interrupt-exact", input, exactInterrupt.interrupt(input)),
+                },
+              }),
           respondToRuntimeRequest: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
               Effect.andThen(
@@ -3940,6 +3985,7 @@ export const layerWithOptions = (
                   .supportsMultipleProviderThreadsPerSession;
               const entry: LiveSessionEntry = {
                 continuationKey: adapter.continuationKey,
+                runtimeGeneration: yield* randomUuidV4,
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 mcpCredentialIdByThread:
@@ -4024,6 +4070,15 @@ export const layerWithOptions = (
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
           ),
+        mcpCredentialFor: ({ providerSessionId, threadId }) =>
+          Ref.get(sessions).pipe(
+            Effect.map((current) => {
+              const entry = current.get(sessionKey(providerSessionId));
+              return entry?.attachedThreadIds.has(threadId)
+                ? entry.mcpCredentialIdByThread.get(threadId)
+                : undefined;
+            }),
+          ),
         get: Effect.fn("ProviderSessionManager.get")(
           function* (providerSessionId) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
@@ -4044,6 +4099,18 @@ export const layerWithOptions = (
               ),
             ),
         ),
+        getExactInterruptRuntime: (providerSessionId) =>
+          Ref.get(sessions).pipe(
+            Effect.map((current) => {
+              const entry = current.get(sessionKey(providerSessionId));
+              return entry === undefined
+                ? Option.none()
+                : Option.some({
+                    runtime: entry.exposedRuntime,
+                    generation: entry.runtimeGeneration,
+                  });
+            }),
+          ),
         close: (providerSessionId) =>
           releaseEntry({ providerSessionId, reason: "manual_shutdown" }).pipe(
             Effect.mapError(

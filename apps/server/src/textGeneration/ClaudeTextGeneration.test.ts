@@ -1,9 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { it } from "@effect/vitest";
+import { it } from "effect-rstest";
 import {
   ClaudeSettings,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
   ProviderInstanceId,
+  type TurnTokenUsage,
 } from "@t3tools/contracts";
 import { claudeTelemetryOptOut } from "@t3tools/provider-core/server/providerTelemetry";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -13,7 +14,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { expect } from "vite-plus/test";
+import { expect } from "@rstest/core";
 
 import * as ServerConfig from "../config.ts";
 import {
@@ -22,7 +23,12 @@ import {
   SYNTHETIC_CLAUDE_MODEL_CATALOG,
   SYNTHETIC_CLAUDE_STANDARD_MODEL,
 } from "../provider/ClaudeModelCatalog.testFixtures.ts";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import { exactClaudeModelCatalog } from "../provider/ClaudeModelCatalog.ts";
+import type {
+  ProviderTextGeneration,
+  ProviderTextGenerationRuntime,
+} from "@t3tools/provider-core/server/textGeneration";
+import { ReportUsage } from "@t3tools/provider-core/server/textGenerationOperations";
 import { sanitizeThreadTitle } from "@t3tools/provider-core/server/textGenerationUtils";
 import { makeClaudeTextGeneration } from "./ClaudeTextGeneration.ts";
 import { buildTranscriptionPostProcessingPrompt } from "./TranscriptionPostProcessing.ts";
@@ -71,7 +77,9 @@ function withFakeClaudeEnv<A, E, R>(
     configDirMustBe?: string;
     cwdMustNotBe?: string;
     settingsLog?: string;
+    envLog?: string;
     claudeConfig?: Partial<ClaudeSettings>;
+    preparedModelIds?: ReadonlyArray<string>;
   },
   effectFn: (textGeneration: ProviderTextGeneration) => Effect.Effect<A, E, R>,
 ) {
@@ -94,6 +102,7 @@ function withFakeClaudeEnv<A, E, R>(
       T3_FAKE_CLAUDE_IMAGE_ATTEMPT_LOG: input.imageAttemptLog,
       T3_FAKE_CLAUDE_CWD_MUST_NOT_BE: input.cwdMustNotBe,
       T3_FAKE_CLAUDE_SETTINGS_LOG: input.settingsLog,
+      T3_FAKE_CLAUDE_ENV_LOG: input.envLog,
       T3_FAKE_CLAUDE_CONFIG_DIR_MUST_BE: input.configDirMustBe,
     };
     const environment: NodeJS.ProcessEnv = {
@@ -110,7 +119,11 @@ function withFakeClaudeEnv<A, E, R>(
     const textGeneration = yield* makeClaudeTextGeneration(
       config,
       environment,
-      Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
+      Effect.succeed(
+        input.preparedModelIds
+          ? exactClaudeModelCatalog(SYNTHETIC_CLAUDE_MODEL_CATALOG, input.preparedModelIds)
+          : SYNTHETIC_CLAUDE_MODEL_CATALOG,
+      ),
     );
     return yield* effectFn(textGeneration);
   }).pipe(Effect.scoped);
@@ -528,6 +541,31 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     }),
   );
 
+  it.effect.each([
+    { model: "Vendor/Claude", argument: "--model Vendor/Claude" },
+    { model: "sonnet", argument: '"ANTHROPIC_DEFAULT_SONNET_MODEL":"sonnet"' },
+  ])("passes an exact prepared Claude ID for $model", ({ model, argument }) =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({ structured_output: { title: "Prepared title" } }),
+        argsMustContain: argument,
+        preparedModelIds: ["Vendor/Claude", "sonnet"],
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generate = (id: string) =>
+            textGeneration.generateThreadTitle({
+              cwd: process.cwd(),
+              message: "Name this change",
+              modelSelection: createModelSelection(ProviderInstanceId.make("claudeAgent"), id),
+            });
+          expect((yield* generate(model)).title).toBe(sanitizeThreadTitle("Prepared title"));
+          const unavailable = yield* Effect.flip(generate("vendor/claude"));
+          expect(unavailable.detail).toBe("Choose a model from the prepared provider catalog.");
+        }),
+    ),
+  );
+
   it.effect("passes --settings from the instance launch args to Claude text generation", () =>
     withFakeClaudeEnv(
       {
@@ -637,6 +675,83 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         }),
     ),
   );
+  it.effect.each([
+    {
+      name: "a returned call",
+      exitCode: 0,
+      result: { subtype: "success", structured_output: { answer: "ok" } },
+      usageStatus: "complete",
+    },
+    {
+      name: "a failed call that Claude labels success",
+      exitCode: 1,
+      result: { subtype: "success", is_error: true, result: "Response lost" },
+      usageStatus: "partial",
+    },
+  ] as const)(
+    "bills one feature attempt over launch args that ask for retries, and records $name",
+    ({ exitCode, result, usageStatus }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const settingsLog = yield* fs.makeTempFileScoped({ prefix: "t3code-claude-settings-" });
+        const envLog = yield* fs.makeTempFileScoped({ prefix: "t3code-claude-env-" });
+        const reported: TurnTokenUsage[] = [];
+        const exit = yield* withFakeClaudeEnv(
+          {
+            output: `${JSON.stringify({
+              type: "result",
+              usage: { input_tokens: 42, cache_read_input_tokens: 7, output_tokens: 3 },
+              ...result,
+            })}\n`,
+            exitCode,
+            settingsLog,
+            envLog,
+            claudeConfig: {
+              launchArgs: `--settings '{"env":{"CLAUDE_CODE_MAX_RETRIES":"5"}}'`,
+            },
+          },
+          (textGeneration) =>
+            Effect.gen(function* () {
+              const generate = (textGeneration as ProviderTextGenerationRuntime).generateFeature;
+              if (generate === undefined) return yield* Effect.die("feature generation missing");
+              return yield* generate({
+                cwd: process.cwd(),
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("claudeAgent"),
+                  model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+                },
+                prompt: "Answer.",
+                outputSchema: Schema.Struct({ answer: Schema.String }),
+                beforeDispatch: Effect.void,
+              });
+            }),
+        ).pipe(
+          Effect.provideService(ReportUsage, (value) => Effect.sync(() => reported.push(value))),
+          Effect.exit,
+        );
+
+        expect(exit._tag).toBe(exitCode === 0 ? "Success" : "Failure");
+        expect(reported).toEqual([
+          {
+            usageStatus,
+            usageScope: "main_agent",
+            hasSubagents: false,
+            inputTokens: 49,
+            cachedInputTokens: 7,
+            outputTokens: 3,
+          },
+        ]);
+        const singleAttempt = {
+          CLAUDE_CODE_MAX_RETRIES: "0",
+          CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1",
+          CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES: "0",
+          CLAUDE_CODE_NO_MODEL_FALLBACK: "1",
+        };
+        expect(JSON.parse(yield* fs.readFileString(settingsLog)).env).toMatchObject(singleAttempt);
+        expect(JSON.parse(yield* fs.readFileString(envLog))).toMatchObject(singleAttempt);
+      }).pipe(Effect.scoped),
+  );
+
   it.effect("reports the stdout error over a stderr notice when the Claude CLI fails", () => {
     const apiError = "API Error: 400 Model blocked by guardrail: 4 endpoints excluded";
     const wrapperNotice = "Using the OpenRouter credential from the global credential file.";

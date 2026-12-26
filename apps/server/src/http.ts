@@ -8,6 +8,14 @@ import {
   EnvironmentHttpApi,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts";
+import {
+  BrowserProviderSelection,
+  BrowserFeatureSelection,
+  FEATURE_SELECTION_PATH,
+  projectBrowserFeatures,
+  projectBrowserSelection,
+} from "@t3tools/plugin-api/browser-selection";
+import { WEB_INSTALLED_PREFIX, WEB_SELECTION_PATH } from "@t3tools/plugin-api/installation";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import {
   injectMcpAppCookieBootstrap,
@@ -87,6 +95,8 @@ import {
 } from "./httpCors.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
+import { FeatureRuntime, InstalledFeatures } from "./plugins/FeatureRuntime.ts";
+import * as ProviderPluginSource from "./plugins/ProviderPluginSource.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
@@ -982,8 +992,23 @@ const SPA_FRAME_HEADERS = {
   "X-Frame-Options": "DENY",
 };
 
+const encodeFeatureSelection = Schema.encodeEffect(Schema.fromJsonString(BrowserFeatureSelection));
+const encodeProviderSelection = Schema.encodeEffect(
+  Schema.fromJsonString(BrowserProviderSelection),
+);
+
+interface BrowserFeatureFiles {
+  readonly selection: Uint8Array | undefined;
+  readonly files: ReadonlyMap<string, Uint8Array> | undefined;
+}
+
 const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
-  function* (immutableBuildAssets: ReadonlySet<string>) {
+  function* (
+    immutableBuildAssets: ReadonlySet<string>,
+    provider: ProviderPluginSource.ProviderPluginSource["Service"],
+    providerSelection: Uint8Array | undefined,
+    readFeatures: Effect.Effect<BrowserFeatureFiles, Schema.SchemaError>,
+  ) {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = requestUrl(request);
 
@@ -992,18 +1017,55 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     }
 
     const config = yield* ServerConfig.ServerConfig;
-    if (config.devUrl && isDevProxiedPath(url.value.pathname)) {
+    const pathname = url.value.pathname;
+    const rawPath = request.url.split("?", 1)[0]!;
+    const federation = pathname.startsWith("/federation/") || rawPath.startsWith("/federation/");
+    if (federation) {
+      if (rawPath !== pathname) return HttpServerResponse.empty({ status: 404 });
+      const method = request.method === "HEAD" ? "HEAD" : "GET";
+      const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
+      const features = yield* readFeatures.pipe(Effect.orDie);
+      if (pathname === WEB_SELECTION_PATH || pathname === FEATURE_SELECTION_PATH) {
+        const selectionBytes =
+          pathname === WEB_SELECTION_PATH ? providerSelection : features.selection;
+        return selectionBytes
+          ? bytesOrHeadResponse(selectionBytes, headers, method, "application/json")
+          : HttpServerResponse.empty({ status: 204, headers });
+      }
+      if (pathname.startsWith(WEB_INSTALLED_PREFIX)) {
+        const bytes =
+          provider.installation?.webFiles.get(pathname) ?? features.files?.get(pathname);
+        if (bytes) {
+          return bytesOrHeadResponse(
+            bytes,
+            { ...headers, "Cache-Control": "public, max-age=31536000, immutable" },
+            method,
+            Option.getOrElse(Mime.getType(pathname), () => "application/octet-stream"),
+          );
+        }
+        if (provider.installation || !provider.selection) {
+          return HttpServerResponse.empty({ status: 404 });
+        }
+      }
+    }
+
+    // `vp run dev` has no built client. scripts/t3-api/build.ts writes the plugin API here instead.
+    const devT3Api = config.devUrl !== undefined && pathname.startsWith("/federation/t3_api/");
+    if (config.devUrl && !devT3Api && isDevProxiedPath(pathname)) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
 
-    if (config.devUrl && isLoopbackHostname(url.value.hostname)) {
+    if (config.devUrl && !devT3Api && isLoopbackHostname(url.value.hostname)) {
       return HttpServerResponse.redirect(resolveDevRedirectUrl(config.devUrl, url.value), {
         status: 302,
       });
     }
 
-    const staticDir =
-      config.staticDir ?? (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
+    const path = yield* Path.Path;
+    const staticDir = devT3Api
+      ? path.join(import.meta.dirname, "../dist/client")
+      : (config.staticDir ?? (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined));
+    if (!staticDir && federation) return HttpServerResponse.empty({ status: 404 });
     if (!staticDir && config.devUrl) {
       // `vp run dev --share --built` prints the pairing URL before its first
       // web build lands in apps/web/dist. Reload until it does.
@@ -1018,7 +1080,6 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       });
     }
 
-    const path = yield* Path.Path;
     const staticRoot = path.resolve(staticDir);
     const staticRequestPath = url.value.pathname === "/" ? "/index.html" : url.value.pathname;
     const rawStaticRelativePath = staticRequestPath.replace(/^[/\\]+/, "");
@@ -1053,6 +1114,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
 
     let opened = yield* openStaticFile(filePath);
     if (!opened) {
+      if (federation) return HttpServerResponse.empty({ status: 404 });
       filePath = path.resolve(staticRoot, "index.html");
       opened = yield* openStaticFile(filePath);
       if (!opened) {
@@ -1135,7 +1197,64 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
 );
 
 export const layerStaticAndDevRoute = Layer.unwrap(
-  loadImmutableBuildAssets.pipe(
-    Effect.map((assets) => HttpRouter.add("GET", "*", handleStaticAndDevRequest(assets))),
-  ),
+  Effect.gen(function* () {
+    const assets = yield* loadImmutableBuildAssets;
+    const provider = yield* ProviderPluginSource.current;
+    const selection = provider.installation?.selection;
+    const selectionBytes = selection
+      ? new TextEncoder().encode(yield* encodeProviderSelection(projectBrowserSelection(selection)))
+      : undefined;
+    const features = yield* InstalledFeatures;
+    const runtime = Option.getOrUndefined(yield* Effect.serviceOption(FeatureRuntime));
+    // A plugin can become available long after boot. The catalog is replaced whenever one settles.
+    let current: (BrowserFeatureFiles & { readonly catalog: unknown }) | undefined;
+    const readFeatures = Effect.gen(function* () {
+      const catalog = runtime?.catalog;
+      if (current && current.catalog === catalog) return current;
+      const blockedArtifacts = new Set<string>();
+      const browserFeatures =
+        features &&
+        projectBrowserFeatures({
+          ...features.selection,
+          plugins: features.selection.plugins.filter(({ enabled, release }) => {
+            if (
+              !enabled ||
+              release.format !== 29 ||
+              catalog?.some(
+                (plugin) =>
+                  plugin.available &&
+                  plugin.pluginId === release.pluginId &&
+                  plugin.releaseId === release.releaseId,
+              )
+            )
+              return true;
+            const entry = release.artifacts.web?.entry;
+            if (entry?.startsWith(WEB_INSTALLED_PREFIX)) {
+              blockedArtifacts.add(entry.slice(0, WEB_INSTALLED_PREFIX.length + 64));
+            }
+            return false;
+          }),
+        });
+      const files =
+        blockedArtifacts.size > 0 && features
+          ? new Map(
+              [...features.webFiles].filter(
+                ([path]) => !blockedArtifacts.has(path.slice(0, WEB_INSTALLED_PREFIX.length + 64)),
+              ),
+            )
+          : features?.webFiles;
+      const selection = browserFeatures
+        ? new TextEncoder().encode(yield* encodeFeatureSelection(browserFeatures))
+        : undefined;
+      current = { catalog, selection, files };
+      return current;
+    });
+    // An invalid selection still fails the server's start.
+    yield* readFeatures;
+    return HttpRouter.add(
+      "GET",
+      "*",
+      handleStaticAndDevRequest(assets, provider, selectionBytes, readFeatures),
+    );
+  }),
 );

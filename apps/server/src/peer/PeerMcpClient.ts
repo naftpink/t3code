@@ -56,6 +56,12 @@ export class PeerMcpClient extends Context.Service<
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
       readonly success: S;
+      readonly write?: {
+        readonly reserve: Effect.Effect<void, OrchestratorMcpFailure>;
+        readonly release: Effect.Effect<void, OrchestratorMcpFailure>;
+      };
+      /** Feature requests check the original pairing and caller again after the handshake. */
+      readonly admit?: (pairingId: string) => Effect.Effect<boolean>;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
 >()("t3/peer/PeerMcpClient") {}
@@ -81,9 +87,18 @@ const decodeResponseId = Schema.decodeUnknownOption(
 const encodeRequest = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeFailure = Schema.decodeUnknownOption(
   Schema.fromJsonString(
-    Schema.Struct({ code: OrchestratorMcpFailure.fields.code, message: Schema.String }),
+    Schema.Struct({
+      code: OrchestratorMcpFailure.fields.code,
+      message: Schema.String,
+      nothingWritten: Schema.optional(Schema.Boolean),
+    }),
   ),
 );
+
+const admissionDenied = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message: "The linked read is no longer authorized.",
+});
 
 const NOTHING_SENT =
   "The call did not run there. Retry once in a moment; if it fails again, tell the user instead of retrying.";
@@ -204,7 +219,9 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   // One MCP session per peer and address, reused across calls. The peer keeps
   // sessions in memory, so a restart there answers 404 and we start a new one.
-  const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
+  const sessions = yield* Ref.make<ReadonlyMap<string, { pairingId: string; sessionId: string }>>(
+    new Map(),
+  );
   const requestIds = yield* Ref.make(0);
 
   const post = Effect.fn("PeerMcpClient.post")(function* (
@@ -228,7 +245,7 @@ const make = Effect.gen(function* () {
 
   // A peer that renews a used link says when it now ends; one that does not sends nothing.
   const recordLinkExpiry = (
-    link: PeerLinks.ResolvedPeerLink["link"],
+    { link, pairingId }: PeerLinks.ResolvedPeerLink,
     headers: Readonly<Record<string, string>>,
   ) =>
     Option.match(
@@ -241,15 +258,13 @@ const make = Effect.gen(function* () {
       ),
       {
         onNone: () => Effect.void,
-        onSome: (expiresAt) => links.recordExpiry(link.environmentId, expiresAt),
+        onSome: (expiresAt) => links.recordExpiry(link.environmentId, expiresAt, pairingId),
       },
     );
 
   const openSession = Effect.fn("PeerMcpClient.openSession")(
-    function* (
-      { link, url, token }: PeerLinks.ResolvedPeerLink,
-      limitHeader: Record<string, string>,
-    ) {
+    function* (resolved: PeerLinks.ResolvedPeerLink, limitHeader: Record<string, string>) {
+      const { url, token } = resolved;
       const initialized = yield* post(
         url,
         token,
@@ -279,7 +294,7 @@ const make = Effect.gen(function* () {
               : `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
         });
       }
-      yield* recordLinkExpiry(link, initialized.headers);
+      yield* recordLinkExpiry(resolved, initialized.headers);
       const notified = yield* post(
         url,
         token,
@@ -330,8 +345,12 @@ const make = Effect.gen(function* () {
       };
       const sessionKey = `${input.environmentId} ${resolved.url}`;
       const requestId = yield* Ref.updateAndGet(requestIds, (previous) => previous + 1);
-      const callOnce = (sessionId: string) =>
-        post(
+      const callOnce = Effect.fnUntraced(function* (sessionId: string) {
+        if (input.admit && !(yield* input.admit(resolved.pairingId))) return yield* admissionDenied;
+        // Nothing before this point can have sent a tool request. Once sent,
+        // keep the reservation across a crash or any ambiguous transport error.
+        if (input.write) yield* input.write.reserve;
+        return yield* post(
           resolved.url,
           resolved.token,
           {
@@ -351,18 +370,28 @@ const make = Effect.gen(function* () {
             "mcp-protocol-version": PROTOCOL_VERSION,
           },
         );
+      });
+      // Never send a replacement pairing through an earlier credential's initialized session.
+      const initialize = openSession(resolved, limitHeader).pipe(
+        Effect.tap((sessionId) =>
+          Ref.update(sessions, (current) =>
+            new Map(current).set(sessionKey, { pairingId: resolved.pairingId, sessionId }),
+          ),
+        ),
+      );
       const existing = (yield* Ref.get(sessions)).get(sessionKey);
-      const sessionId = existing ?? (yield* openSession(resolved, limitHeader));
-      // The initialized session outlives a tool request, including a long wait or cancellation.
-      if (existing === undefined) {
-        yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
-      }
+      const sessionId =
+        existing?.pairingId === resolved.pairingId ? existing.sessionId : yield* initialize;
       let response = yield* callOnce(sessionId);
       if (response.status === 404) {
-        const renewed = yield* openSession(resolved, limitHeader);
-        yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
-        response = yield* callOnce(renewed);
+        if (input.write) yield* input.write.release;
+        response = yield* callOnce(yield* initialize);
       }
+      if (
+        input.write &&
+        (response.status === 401 || response.status === 403 || response.status === 404)
+      )
+        yield* input.write.release;
       if (response.status === 401) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
@@ -380,7 +409,7 @@ const make = Effect.gen(function* () {
           message: `The linked environment answered HTTP ${response.status}.`,
         });
       }
-      yield* recordLinkExpiry(resolved.link, response.headers);
+      yield* recordLinkExpiry(resolved, response.headers);
       const body = yield* readResponse(response, requestId);
       if (body.error !== undefined) {
         return Result.fail(
@@ -397,6 +426,28 @@ const make = Effect.gen(function* () {
       if (body.result.isError === true) {
         // A refusal keeps the peer's own code, so the agent sees why it was refused.
         const refused = decodeFailure(text);
+        // A peer that tracks its writes says so. Older peers prove nothing was
+        // written only by these typed admission failures.
+        if (input.write && Option.isSome(refused)) {
+          const { nothingWritten, code } = refused.value;
+          if (
+            nothingWritten === true ||
+            (nothingWritten === undefined &&
+              [
+                "capability_denied",
+                "model_unavailable",
+                "provider_unavailable",
+                "thread_not_found",
+                "runtime_mode_escalation_denied",
+                "interaction_mode_escalation_denied",
+                "delegation_denied",
+                "thread_not_sendable",
+                "parent_not_active",
+                "thread_credential_required",
+              ].includes(code))
+          )
+            yield* input.write.release;
+        }
         return Result.fail(
           refused._tag === "Some"
             ? new OrchestratorMcpFailure({
@@ -432,6 +483,7 @@ const make = Effect.gen(function* () {
         Effect.tapError((error) =>
           // Listing checks again whether the peer answers, so a stored
           // "did not answer" would only outlast the peer waking up.
+          error === admissionDenied ||
           error._tag === "HttpClientError" ||
           error._tag === "PeerSessionNotStarted" ||
           error._tag === "PeerGatewayError" ||

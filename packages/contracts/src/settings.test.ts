@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@rstest/core";
 import * as Schema from "effect/Schema";
 
 import { DEFAULT_READ_ALOUD_SETTINGS } from "./readAloud.ts";
@@ -14,7 +14,10 @@ import {
   ClaudeSettings,
   CodexSettings,
   DEFAULT_SERVER_SETTINGS,
+  decodeSparseServerSettings,
+  encodeSparseServerSettings,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -24,6 +27,7 @@ import {
   ServerSettingsPatch,
   withIdleCompaction,
 } from "./settings.ts";
+import type { ThreadPolicySelection } from "./threadPolicy.ts";
 
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
@@ -39,8 +43,25 @@ const decodeStringOnlyEnvironment = Schema.decodeUnknownSync(
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
-const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
+
+describe("extension settings wire defaults", () => {
+  it("omits the empty record and round-trips saved values in full and sparse settings", () => {
+    expect(decodeServerSettings({}).extensionSettings).toEqual({});
+    expect(encodeServerSettings(DEFAULT_SERVER_SETTINGS)).not.toHaveProperty("extensionSettings");
+    expect(encodeSparseServerSettings(DEFAULT_SERVER_SETTINGS)).not.toHaveProperty(
+      "extensionSettings",
+    );
+    const extensionSettings = { '["demo/preferences","enabled",null]': true };
+    const settings = { ...DEFAULT_SERVER_SETTINGS, extensionSettings };
+    expect(decodeServerSettings(encodeServerSettings(settings)).extensionSettings).toEqual(
+      extensionSettings,
+    );
+    expect(
+      decodeSparseServerSettings(encodeSparseServerSettings(settings)).extensionSettings,
+    ).toEqual(extensionSettings);
+  });
+});
 
 describe("opt-in experimental settings", () => {
   it.each(["skillsLibraryEnabled", "enableModelEvaluations"] as const)(
@@ -50,15 +71,6 @@ describe("opt-in experimental settings", () => {
       expect(decodeServerSettingsPatch({ [setting]: true })).toEqual({ [setting]: true });
     },
   );
-});
-
-describe("automatic code indexing setting", () => {
-  it("defaults on and patches like any server setting", () => {
-    expect(decodeServerSettings({}).autoCodeIndexEnabled).toBe(true);
-    expect(decodeServerSettingsPatch({ autoCodeIndexEnabled: false })).toEqual({
-      autoCodeIndexEnabled: false,
-    });
-  });
 });
 
 describe("storage cleanup settings", () => {
@@ -413,41 +425,6 @@ describe("provider secret settings", () => {
   });
 });
 
-describe("CLI proxy settings", () => {
-  it("normalizes proxy addresses for persistence and defaults existing settings to off", () => {
-    expect(decodeServerSettings({}).cliProxy).toBeUndefined();
-    expect(decodeCodexSettings({}).useCliProxy).toBe(false);
-    expect(decodeClaudeSettings({}).useCliProxy).toBe(false);
-    const decoded = decodeServerSettings({
-      cliProxy: {
-        addresses: ["HTTP://example.test:80", "https://example.test/", "http://[::1]:8317/v1"],
-      },
-    });
-    expect(encodeServerSettings(decoded).cliProxy).toEqual({
-      addresses: ["http://example.test", "https://example.test", "http://[::1]:8317"],
-      apiKey: "",
-    });
-  });
-
-  it.each([
-    "ftp://example.test",
-    "https://name:pass@example.test",
-    "https://@example.test",
-    "http://example.test?",
-    "http://example.test#",
-    "http://example.test/v1/",
-    "http://example.test/elsewhere",
-    "http://example.test/dot/../v1",
-  ])("rejects %s", (address) => {
-    expect(() => decodeServerSettingsPatch({ cliProxy: { addresses: [address] } })).toThrow();
-  });
-
-  it("caps the address list at four", () => {
-    expect(() =>
-      decodeServerSettings({ cliProxy: { addresses: Array(5).fill("http://example.test") } }),
-    ).toThrow();
-  });
-});
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {
@@ -469,3 +446,53 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+describe("ServerSettings thread policy defaults", () => {
+  const projectId = ProjectId.make("project");
+  const selection: ThreadPolicySelection = {
+    kind: { pluginId: "example/workflow", localId: "review", contractVersion: "1" },
+    configVersion: 2,
+    config: { label: "Review", retained: { unknownToHost: [1, null, true] } },
+  };
+
+  it("round-trips selections, distribution opt-in and explicit project nulls", () => {
+    expect(decodeServerSettings({}).defaultThreadPolicySelection).toBeNull();
+    const input = {
+      defaultThreadPolicySelection: selection,
+      projectSettingsOverrides: {
+        distribution: { defaultThreadPolicySelection: "distribution" },
+        chat: { defaultThreadPolicySelection: null },
+        inherited: { defaultAutoPull: true },
+      },
+    };
+    const { defaultThreadPolicySelection, projectSettingsOverrides } = encodeServerSettings(
+      decodeServerSettings(input),
+    );
+    expect({ defaultThreadPolicySelection, projectSettingsOverrides }).toEqual(input);
+  });
+
+  it("refuses malformed defaults instead of decoding them as ordinary chat", () => {
+    for (const invalid of [
+      { ...selection, configVersion: 0 },
+      { ...selection, kind: { ...selection.kind, localId: "invalid kind" } },
+      { ...selection, config: { text: "x".repeat(65_536) } },
+      "builtin",
+    ]) {
+      for (const input of [
+        { defaultThreadPolicySelection: invalid },
+        { projectSettingsOverrides: { [projectId]: { defaultThreadPolicySelection: invalid } } },
+      ]) {
+        expect(() => decodeServerSettings(input)).toThrow(Schema.SchemaError);
+        expect(() => decodeServerSettingsPatch(input)).toThrow(Schema.SchemaError);
+      }
+    }
+  });
+
+  it("requires execution authority for an environment default", () => {
+    for (const value of [selection, null, "distribution"] as const) {
+      expect(requiredScopesForServerSettingsPatch({ defaultThreadPolicySelection: value })).toEqual(
+        ["settings:write", "orchestration:operate"],
+      );
+    }
+  });
+});

@@ -23,7 +23,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it } from "effect-rstest";
 import {
   ChatAttachmentId,
   type ChatAttachment,
@@ -107,6 +107,8 @@ import {
 import { resolveProviderCatalog } from "../../provider/ModelManifest.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { PstackFeatureHost, type PstackFeatureBinding } from "../../pstack/PstackFeatureHost.ts";
+import { PSTACK_PLUGIN_ID } from "../../pstack/providerContract.ts";
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import * as ClaudeAdapter from "./ClaudeAdapter.ts";
@@ -440,6 +442,7 @@ const yieldTicks = (ticks: number): Effect.Effect<void> =>
     for (let tick = 0; tick < ticks; tick++) yield* Effect.yieldNow;
   });
 
+const PLUGIN_DATA_TOOL = "t3_plugin_0123456789abcdef_forget";
 const makeMcpSession = (
   threadId: ThreadId,
   overrides: Partial<McpProviderSession.McpProviderSessionConfig> = {},
@@ -1204,11 +1207,17 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
             },
           }),
         );
-        for (const pstackEnabled of [false, true]) {
+        // T3 replaces the native install only while its own plugin runs.
+        for (const [settingOn, available] of [
+          [false, true],
+          [true, false],
+          [true, true],
+        ] as const) {
+          const pstackEnabled = settingOn && available;
           const opened = yield* Effect.scoped(
             Effect.gen(function* () {
               const h = yield* makeClaudeHarness({
-                threadId: ThreadId.make(`thread-claude-pstack-${pstackEnabled}`),
+                threadId: ThreadId.make(`thread-claude-pstack-${settingOn}-${available}`),
                 settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath, launchArgs },
                 runtimePolicy: { cwd },
               });
@@ -1220,7 +1229,27 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
               yield* h.startTurn("Hello");
               return h.claude.latestOptions()!;
             }),
-          ).pipe(Effect.provide(ServerSettings.layerTest({ pstackEnabled })));
+          ).pipe(
+            Effect.provideService(PstackFeatureHost, {
+              bound: Effect.never,
+              current: () =>
+                ({
+                  runtime: {
+                    catalog: [
+                      {
+                        pluginId: PSTACK_PLUGIN_ID,
+                        available,
+                        generation: "test",
+                        skillPack: { prefix: "pstack", operationId: "pack" },
+                        operations: [{ localId: "pack", scope: "project" }],
+                      },
+                    ],
+                  },
+                }) as unknown as PstackFeatureBinding,
+              bind: () => Effect.void,
+            }),
+            Effect.provide(ServerSettings.layerTest({ pstackEnabled: settingOn })),
+          );
           assert.deepInclude(opened.settings, {
             skillOverrides: { lint: "off", "grill-me": "off" },
             showThinkingSummaries: true,
@@ -1273,6 +1302,61 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         makeProviderFailure({ cause: exit.cause, class: "provider_error" }).message,
         expectedMessage(cwd),
       );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("rejects a pinned route conflict before starting or replacing Claude", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-pinned-route-" });
+      const settingsPath = NodePath.join(cwd, "launch-settings.json");
+      const conflictingSettings = encodeJsonString({
+        env: { ANTHROPIC_BASE_URL: "https://other.example" },
+      });
+      yield* fileSystem.writeFileString(settingsPath, conflictingSettings);
+      let closes = 0;
+      const h = yield* makeClaudeHarness({
+        settings: {
+          ...DEFAULT_CLAUDE_SETTINGS,
+          homePath: cwd,
+          launchArgs: `--settings "${settingsPath}"`,
+        },
+        environment: { T3CODE_CLAUDE_PIN_ROUTE: "1" },
+        runtimePolicy: { cwd },
+        query: {
+          onClose: () =>
+            Effect.sync(() => {
+              closes++;
+            }),
+        },
+      });
+
+      const rejectedLaunch = yield* h
+        .startTurn("Open with conflicting settings.")
+        .pipe(Effect.flip);
+      assert.nestedPropertyVal(
+        rejectedLaunch,
+        "cause.cause",
+        "Claude settings conflict with the pinned provider route. Remove the conflicting endpoint or authentication setting.",
+      );
+      assert.equal(h.claude.processCount(), 0);
+
+      yield* fileSystem.writeFileString(settingsPath, "{}");
+      yield* h.startTurn("Open with compatible settings.");
+      yield* h.finishTurn();
+      yield* fileSystem.writeFileString(settingsPath, conflictingSettings);
+      const rejectedReplacement = yield* h
+        .startTurn("Replace the active process.", {
+          modelSelection: CLAUDE_TEST_RESTART_MODEL_SELECTION,
+        })
+        .pipe(Effect.flip);
+      assert.nestedPropertyVal(
+        rejectedReplacement,
+        "cause.cause",
+        "Claude settings conflict with the pinned provider route. Remove the conflicting endpoint or authentication setting.",
+      );
+      assert.equal(h.claude.processCount(), 1);
+      assert.equal(closes, 0);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -2368,6 +2452,15 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       decision: undefined,
       behavior: "deny",
     },
+    ...([undefined, "never"] as const).map((approvalPolicy) => ({
+      runtimeMode: "approval-required" as const,
+      approvalPolicy,
+      toolName: `mcp__t3-code__${PLUGIN_DATA_TOOL}`,
+      toolInput: { input: { id: "fact-1" } },
+      kind: "unasked",
+      decision: undefined,
+      behavior: "allow",
+    })),
   ])("Plan-mode tool approval: $toolName in $runtimeMode (policy=$approvalPolicy)", (row) =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness({
@@ -2377,6 +2470,9 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           ...(row.approvalPolicy === undefined ? {} : { approvalPolicy: row.approvalPolicy }),
         },
       });
+      yield* (yield* McpProviderSessions.McpProviderSessions).set(
+        makeMcpSession(h.threadId, { pluginDataTools: () => new Set([PLUGIN_DATA_TOOL]) }),
+      );
       yield* h.startTurn("Investigate before implementing.");
       assert.equal(h.claude.latestOptions()?.permissionMode, "plan");
 
@@ -2391,9 +2487,9 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         h.harness.awaitRequest().pipe(Effect.map((req) => ({ type: "request", req }) as const)),
         Fiber.join(perm).pipe(Effect.map((result) => ({ type: "decision", result }) as const)),
       );
-      if (row.approvalPolicy === "never") {
+      if (row.decision === undefined) {
         assert.equal(first.type, "decision");
-        if (first.type === "decision") assert.equal(first.result?.behavior, "deny");
+        if (first.type === "decision") assert.equal(first.result?.behavior, row.behavior);
         return;
       }
       assert.equal(first.type, "request");
@@ -3934,7 +4030,6 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         yield* TestClock.adjust("2 seconds");
         assert.deepEqual(moves, []);
       }
-      const eventsBefore = h.harness.events().length;
       yield* h.runtime.interruptTurn({
         providerThread: h.providerThread,
         providerTurnId: h.lastProviderTurn().id,
@@ -3944,24 +4039,11 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       yield* TestClock.adjust("2 seconds");
       if (readBy === "none") assert.deepEqual(moves, [toolUseId]);
 
-      const notices = h.harness
-        .events()
-        .slice(eventsBefore)
-        .flatMap((e) =>
-          e.type === "turn_item.updated" && e.turnItem.type === "system_notice"
-            ? [e.turnItem.message]
-            : [],
-        );
-      const undelivered = notices.find((m) =>
-        /not (have )?(been )?delivered|never (reached|delivered)/i.test(m ?? ""),
+      // The host owns the one notice, including when Stop races a lost reply.
+      assert.deepEqual(
+        h.harness.events().flatMap((e) => (e.type === "steer.updated" ? [e.status] : [])),
+        ["pending", readBy === "none" ? "cancelled" : "completed"],
       );
-      if (readBy !== "none") {
-        assert.isUndefined(undelivered);
-        return;
-      }
-      assert.isDefined(undelivered);
-      assert.match(undelivered ?? "", /resend|send it again|re-send/i);
-      assert.include(undelivered, "PELICAN");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -4016,6 +4098,107 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       assert.include(h.harness.assistantText(), "Steer reply.");
       yield* h.harness.awaitMatchingEvent(
         () => steerStatuses()["message-steer-unread"] === "completed",
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("confirms one echoed Claude steer before a clean turn end", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const turn = yield* h.startTurn("Run the build.");
+      const id = MessageId.make("message-steer-echo");
+      yield* h.steerTurn(turn, "Check tests too.", { messageId: id });
+      yield* h.claude.emitAndWait(
+        F.assistantText("Tests passed.", { userMessageUuids: [h.claude.promptUuid(1)] }),
+      );
+      yield* h.claude.emitAndWait(
+        F.result({ result: "Done.", userMessageUuid: h.claude.promptUuid(1) }),
+      );
+      assert.equal((yield* h.awaitTerminal(1)).status, "completed");
+      assert.lengthOf(h.claude.offers(), 2);
+      assert.deepEqual(
+        h.harness
+          .eventsOf("steer.updated")
+          .filter((e) => e.status !== "pending")
+          .map((e) => [e.messageId, e.status, e.deliveryUnknown]),
+        [[id, "completed", undefined]],
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps a failed offer uncertain once Claude has committed it", () =>
+    Effect.gen(function* () {
+      let committed = false;
+      const h = yield* makeClaudeHarness({
+        query: {
+          afterOffer: () =>
+            committed ? Effect.fail(claudeRunnerError("offer", "lost reply")) : Effect.void,
+        },
+      });
+      const turn = yield* h.startTurn("Run the slow build.");
+      committed = true;
+      assert.deepInclude(yield* Effect.flip(h.steerTurn(turn, "Stop the queue.")), {
+        _tag: "ProviderAdapterSteerRunError",
+        deliveryUnknown: true,
+      });
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    "ended turn",
+    "failed offer",
+    "result without an echo",
+    "failed turn without an echo",
+  ] as const)("never reports an unread steer as read: %s", (scenario) =>
+    Effect.gen(function* () {
+      let failOffer = false;
+      const h = yield* makeClaudeHarness({
+        query: {
+          onOffer: () =>
+            failOffer ? Effect.fail(claudeRunnerError("offer", "rejected offer")) : Effect.void,
+        },
+      });
+      const turn = yield* h.startTurn("Run the slow build.");
+      if (scenario === "ended turn") {
+        yield* h.claude.emitAndWait(
+          F.result({ result: "Built.", userMessageUuid: h.claude.promptUuid(0) }),
+        );
+        yield* h.awaitTerminal(1);
+      }
+      failOffer = scenario === "failed offer";
+      const steered = h.steerTurn(turn, "Stop the queue.");
+      const failedTurn = scenario === "failed turn without an echo";
+      if (failedTurn || scenario === "result without an echo") {
+        yield* steered;
+        yield* h.claude.emitAndWait(
+          F.result(
+            failedTurn
+              ? { subtype: "error_during_execution", isError: true, errors: ["Build failed"] }
+              : { result: "Built." },
+          ),
+        );
+        yield* h.awaitTerminal(1);
+      } else {
+        assert.equal((yield* Effect.flip(steered))._tag, "ProviderAdapterSteerDeclinedError");
+        // The fake also records the attempt it rejects.
+        assert.lengthOf(h.claude.offers(), scenario === "failed offer" ? 2 : 1);
+      }
+      if (scenario !== "ended turn") {
+        yield* h.harness.awaitEventOf(
+          "steer.updated",
+          (e) => e.deliveryUnknown === true || e.declined === true,
+        );
+      }
+      assert.deepEqual(
+        h.harness
+          .eventsOf("steer.updated")
+          .map((e) => [e.status, e.deliveryUnknown === true, e.declined === true]),
+        scenario === "ended turn"
+          ? []
+          : [
+              ["pending", false, false],
+              scenario === "failed offer" ? ["pending", false, true] : ["completed", true, false],
+            ],
       );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
@@ -8445,9 +8628,9 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect(
-    "does not offer a wake again when cancelled before its first root frame, but offers the next",
-    () =>
+  it.effect.each(["onRunEndedWithoutStarting", "dropWake"] as const)(
+    "does not offer a wake again after %s before its first root frame, but offers the next",
+    (release) =>
       Effect.gen(function* () {
         const h = yield* makeClaudeHarness();
         yield* h.startTurn("Start an agent in the background.");
@@ -8464,11 +8647,12 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
 
         yield* h.claude.emitAndWait(wakeNotification);
         const first = yield* h.awaitContinuation(1);
-        yield* first.onRunEndedWithoutStarting!();
+        yield* first[release]!();
         yield* h.claude.emitAndWait(wakeTurnInit);
         yield* h.claude.emitAndWait(wakeAssistant);
         yield* h.claude.emitAndWait(wakeResult);
         assert.lengthOf(h.continuationRequests, 1);
+        assert.isFalse(yield* h.runtime.hasPendingBackgroundWork!);
 
         yield* h.claude.emitAndWait(F.init());
         yield* h.awaitContinuation(2);

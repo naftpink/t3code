@@ -10,6 +10,7 @@ import { ExternalHistoryButton } from "../externalHistory/ExternalHistoryDialog"
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { ModelEvaluationSettings } from "./ModelEvaluationSettings";
+import { PluginGenerationSettings } from "./PluginGenerationSettings";
 import { ScopedSwitch } from "./ScopedSwitch";
 import {
   scopedAssistedLearningUnavailableReason,
@@ -47,6 +48,7 @@ export function ZackSettings() {
         <SettingsSection title={gt`Agent tools`}>
           <AgentGitHubReadGateRow />
         </SettingsSection>
+        <PluginGenerationSettings />
         <ModelEvaluationSettings />
       </div>
     </SettingsSection>
@@ -290,9 +292,7 @@ function PstackRow() {
       serverScoped
       settingKeys={["pstackEnabled"]}
       {...setting("pstack")}
-      description={gt`Offer Lauren Tan's pstack workflows as skills in every provider. Run ${{
-        command: "$pstack:setup-pstack",
-      }} once to choose models.`}
+      description={gt`Offer the pstack plugin's workflows as skills in every provider. Install pstack and choose its models in Settings → Plugins.`}
       resetAction={
         settings.pstackEnabled !== DEFAULT_UNIFIED_SETTINGS.pstackEnabled ? (
           <SettingResetButton

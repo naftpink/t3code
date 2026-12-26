@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { afterEach, assert, expect, it, vi } from "@effect/vitest";
+import { afterEach, assert, expect, it, rs } from "effect-rstest";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -30,7 +30,7 @@ const appSignedOut = Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
   token: () => Effect.succeedNone,
   invalidate: () => Effect.void,
 });
-const mockedAppToken = vi.fn<(host: string) => Effect.Effect<Option.Option<string>>>(
+const mockedAppToken = rs.fn<(host: string) => Effect.Effect<Option.Option<string>>>(
   () => Effect.succeedNone,
 );
 
@@ -104,6 +104,7 @@ const coreResponse = (pullRequest: Readonly<Record<string, unknown>> = {}) => ({
         headRefName: "feature",
         baseRefName: "main",
         headRefOid: "abc123",
+        baseRefOid: "def456",
         state: "OPEN",
         createdAt: "2026-07-01T00:00:00Z",
         updatedAt: "2026-07-02T00:00:00Z",
@@ -135,16 +136,16 @@ type ApiCall =
 
 type ApiAnswer = Effect.Effect<GitHubRest.GitHubRestResponse, GitHubRequestPolicy.GitHubApiError>;
 
-const mockedExecute = vi.fn<(call: ApiCall) => ApiAnswer>();
+const mockedExecute = rs.fn<(call: ApiCall) => ApiAnswer>();
 const defaultCredential = (host: string) =>
   Effect.succeed({ token: Redacted.make("token"), fingerprint: `${host}:token` });
 const mockedCredential =
-  vi.fn<
+  rs.fn<
     (
       host: string,
     ) => Effect.Effect<GitHubRequestPolicy.GitHubHeldCredential, GitHubRequestPolicy.GitHubApiError>
   >(defaultCredential);
-const mockedStackMemberships = vi.fn<(call: ApiCall) => ApiAnswer>(() =>
+const mockedStackMemberships = rs.fn<(call: ApiCall) => ApiAnswer>(() =>
   Effect.succeed(output('{"data":{}}')),
 );
 
@@ -293,6 +294,7 @@ function rows(
       title: `Pull request ${number}`,
       url: `https://github.com/acme/web/pull/${number}`,
       headRefName: "feat/page",
+      headRefOid: "0123456789abcdef0123456789abcdef01234567",
       baseRefName: "main",
       createdAt: "2026-07-01T00:00:00Z",
       updatedAt: "2026-07-02T00:00:00Z",
@@ -493,6 +495,7 @@ function searchItem(number: number, repository: string, updatedAt: string) {
       name: null,
     },
     headRefName: "feat/page",
+    headRefOid: "0123456789abcdef0123456789abcdef01234567",
     baseRefName: "main",
     state: "OPEN",
     isDraft: false,
@@ -582,12 +585,15 @@ const checkContextsPage = (
   nodes: ReadonlyArray<Record<string, unknown>>,
   endCursor: string | null,
   headRefOid = "abc123",
+  rollupOid = headRefOid,
+  baseRefOid = "b".repeat(40),
 ) =>
   encodeJson({
     data: {
       repository: {
         pullRequest: {
           headRefOid,
+          baseRefOid,
           headRefName: "feat/page",
           headRepositoryOwner: { __typename: "User", login: "octocat" },
           isCrossRepository: true,
@@ -596,6 +602,7 @@ const checkContextsPage = (
             nodes: [
               {
                 commit: {
+                  oid: rollupOid,
                   statusCheckRollup: {
                     contexts: { nodes, pageInfo: { hasNextPage: endCursor !== null, endCursor } },
                   },
@@ -738,6 +745,7 @@ it.effect(
             Layer.provideMerge(SourceControlRateLimit.layer),
             Layer.merge(TestSourceControlHost.layer()),
             Layer.provideMerge(NodeServices.layer),
+            Layer.provideMerge(NodeCrypto.layerDigest),
           ),
         ),
       );
@@ -778,16 +786,101 @@ it.effect(
 );
 
 layer("GitHubPullRequestApi.layer", (it) => {
-  it.effect.each([false, true])(
-    "reads checks directly across pages without mixing heads (head changed: %s)",
-    (headChanged) =>
+  it.effect("reads only the pinned regular file on the exact reviewed side", () =>
+    Effect.gen(function* () {
+      const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const tip = "a".repeat(40);
+      const base = "b".repeat(40);
+      const head = "c".repeat(40);
+      const oldTree = "d".repeat(40);
+      const newTree = "e".repeat(40);
+      const oldBlob = "82e53d44b4956f28cd0479cf85f3c21da593b725";
+      const newBlob = "193c976076bf742a9899b9771b7f89f45ccad038";
+      const oldText = 'export const value = "base";\n';
+      const newText = 'export const value = "head";\n';
+      const oldPath = "src/old.ts";
+      const path = "src/new.ts";
+      const refs = encodeJson({ base: { sha: tip }, head: { sha: head } });
+      const tree = (sha: string, path: string, blob: string, mode = "100644") =>
+        encodeJson({ sha, truncated: false, tree: [{ path, type: "blob", mode, sha: blob }] });
+      const answers = new Map([
+        ["pulls/7", output(refs)],
+        [
+          `compare/${tip}...${head}?per_page=1&page=1`,
+          output(
+            encodeJson({
+              merge_base_commit: { sha: base, commit: { tree: { sha: oldTree } } },
+              files: [{ filename: path, previous_filename: oldPath, status: "renamed" }],
+            }),
+          ),
+        ],
+        [`git/commits/${head}`, output(encodeJson({ sha: head, tree: { sha: newTree } }))],
+        [`git/trees/${oldTree}?recursive=1`, output(tree(oldTree, oldPath, oldBlob))],
+        [`git/trees/${newTree}?recursive=1`, output(tree(newTree, path, newBlob))],
+        [`git/blobs/${oldBlob}`, output(oldText)],
+        [`git/blobs/${newBlob}`, output(newText)],
+      ]);
+      const calls: string[] = [];
+      let advanceHead = false;
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind !== "rest") return Effect.die("Unexpected GraphQL request");
+        const prefix = "repos/acme/web/";
+        if (!call.path.startsWith(prefix)) return Effect.die("Unexpected repository");
+        const request = call.path.slice(prefix.length);
+        calls.push(request);
+        const answer = answers.get(request);
+        if (!answer) return Effect.die(`Unexpected fixture request ${request}`);
+        if (advanceHead && request === `git/blobs/${newBlob}`) {
+          answers.set("pulls/7", output(encodeJson({ base: { sha: tip }, head: { sha: base } })));
+        }
+        return Effect.succeed(answer);
+      });
+
+      const read = (side: "base" | "head", commit: string, path: string) =>
+        api.getReviewedFile({ ...pullRequestInput, side, commit, path });
+      expect(yield* read("base", base, oldPath)).toEqual({ text: oldText });
+      expect(yield* read("head", head, path)).toEqual({ text: newText });
+      calls.length = 0;
+      for (const input of [
+        read("head", tip, path),
+        read("base", tip, oldPath),
+        read("base", base, path),
+        read("head", head, "unchanged.ts"),
+      ]) {
+        expect(yield* input).toEqual({ status: "unavailable" });
+      }
+      expect(calls.some((request) => request.startsWith("git/"))).toBe(false);
+
+      answers.set(
+        `git/trees/${newTree}?recursive=1`,
+        output(tree(newTree, path, newBlob, "120000")),
+      );
+      expect(yield* read("head", head, path)).toEqual({ status: "unavailable" });
+      expect(calls).not.toContain(`git/blobs/${newBlob}`);
+      answers.set(`git/trees/${newTree}?recursive=1`, output(tree(newTree, path, newBlob)));
+      answers.set(`git/blobs/${newBlob}`, output(oldText));
+      expect(yield* read("head", head, path)).toEqual({ status: "unavailable" });
+      answers.set(`git/blobs/${newBlob}`, output(newText, true));
+      expect(yield* read("head", head, path)).toEqual({ status: "too-large" });
+      answers.set(`git/blobs/${newBlob}`, output(newText));
+      advanceHead = true;
+      expect(yield* read("head", head, path)).toEqual({ status: "unavailable" });
+    }),
+  );
+
+  it.effect.each(["stable", "base changed", "head changed", "rollup changed"])(
+    "reads checks across pages without mixing revisions (%s)",
+    (scenario) =>
       Effect.gen(function* () {
+        const head = "a".repeat(40);
+        const moved = "c".repeat(40);
         mockedExecute.mockReturnValueOnce(
           Effect.succeed(
             output(
               checkContextsPage(
                 [checkRun({ name: "build", status: "COMPLETED", conclusion: "SUCCESS" })],
                 "next",
+                head,
               ),
             ),
           ),
@@ -798,13 +891,15 @@ layer("GitHubPullRequestApi.layer", (it) => {
               checkContextsPage(
                 [checkRun({ name: "tests", status: "COMPLETED", conclusion: "FAILURE" })],
                 null,
-                headChanged ? "def456" : "abc123",
+                scenario === "head changed" ? moved : head,
+                scenario === "rollup changed" ? moved : head,
+                scenario === "base changed" ? moved : "b".repeat(40),
               ),
             ),
           ),
         );
         const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
-        if (headChanged) {
+        if (scenario === "head changed" || scenario === "rollup changed") {
           expect(yield* api.getPullRequestChecks(pullRequestInput).pipe(Effect.flip)).toMatchObject(
             {
               _tag: "GitHubPullRequestReadError",
@@ -815,10 +910,14 @@ layer("GitHubPullRequestApi.layer", (it) => {
           const result = yield* api.getPullRequestChecks(pullRequestInput);
           expect(result).toMatchObject({
             state: "open",
-            headSha: "abc123",
+            headSha: head,
             headBranch: "feat/page",
             headRepositoryOwner: "octocat",
             isCrossRepository: true,
+          });
+          expect(result.checksRevisions).toEqual({
+            targetSha: head,
+            ...(scenario === "stable" && { baseSha: "b".repeat(40) }),
           });
           expect(result.checks.map(({ name, status }) => ({ name, status }))).toEqual([
             { name: "tests", status: "failure" },
@@ -833,6 +932,50 @@ layer("GitHubPullRequestApi.layer", (it) => {
         expect(mockedExecute).toHaveBeenCalledTimes(2);
       }),
   );
+
+  it.effect.each([
+    { name: "stays put", moved: false, second: "next2", truncated: false },
+    { name: "moves and then moves back", moved: true, second: "next2", truncated: false },
+    {
+      name: "moves on a page that repeats its cursor",
+      moved: true,
+      second: "next",
+      truncated: true,
+    },
+  ])("pins a detail's paged checks to a base only if it holds ($name)", (scenario) =>
+    Effect.gen(function* () {
+      const head = "a".repeat(40);
+      const baseRefOid = "b".repeat(40);
+      const contexts = (name: string, endCursor: string | null) => ({
+        nodes: [checkRun({ name })],
+        pageInfo: { hasNextPage: endCursor !== null, endCursor },
+      });
+      const page = (name: string, cursor: string | null, base = baseRefOid) =>
+        Effect.succeed(output(checkContextsPage([checkRun({ name })], cursor, head, head, base)));
+      const core = coreResponse({
+        headRefOid: head,
+        baseRefOid,
+        commits: {
+          nodes: [
+            { commit: { oid: head, statusCheckRollup: { contexts: contexts("first", "next") } } },
+          ],
+        },
+      });
+      mockedExecute.mockReturnValueOnce(Effect.succeed(output(encodeJson(core))));
+      mockedExecute.mockReturnValueOnce(
+        page("second", scenario.second, scenario.moved ? "c".repeat(40) : baseRefOid),
+      );
+      if (!scenario.truncated) mockedExecute.mockReturnValueOnce(page("third", null));
+      const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const detail = yield* api.getPullRequestDetail(pullRequestInput);
+      expect(detail.checksRevisions).toEqual({
+        targetSha: head,
+        ...(!scenario.moved && { baseSha: baseRefOid }),
+      });
+      expect(detail.checksTruncated).toBe(scenario.truncated);
+    }),
+  );
+
   it.effect("tails Actions job logs and re-runs a run's failed jobs together", () =>
     Effect.gen(function* () {
       const runOf: Record<string, number> = {
@@ -1526,10 +1669,20 @@ layer("GitHubPullRequestApi.layer", (it) => {
       });
 
       assert.deepStrictEqual(
-        batch.items.map((item) => [item.repository, item.number, item.author?.avatarUrl]),
+        batch.items.map((item) => [
+          item.repository,
+          item.number,
+          item.author?.avatarUrl,
+          item.headSha,
+        ]),
         [
-          ["acme/web", 7, "https://avatars/octocat"],
-          ["pingdotgg/t3code", 9, "https://avatars/octocat"],
+          ["acme/web", 7, "https://avatars/octocat", "0123456789abcdef0123456789abcdef01234567"],
+          [
+            "pingdotgg/t3code",
+            9,
+            "https://avatars/octocat",
+            "0123456789abcdef0123456789abcdef01234567",
+          ],
         ],
       );
       assert.deepStrictEqual(
@@ -3148,6 +3301,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                   nodes: [
                     {
                       commit: {
+                        oid: "abc123",
                         statusCheckRollup: {
                           contexts: {
                             nodes: [
@@ -3315,6 +3469,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                     nodes: [
                       {
                         commit: {
+                          oid: "abc123",
                           statusCheckRollup: {
                             contexts: {
                               nodes: [checkRun({ name: "first", conclusion: "SUCCESS" })],

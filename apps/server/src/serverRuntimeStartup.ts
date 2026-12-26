@@ -32,7 +32,8 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as DeviceService from "./device/DeviceService.ts";
-import { flushCompileCache } from "./compileCache.ts";
+import { compileCacheState } from "./cliCompileCache.ts";
+import { warmCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
@@ -46,7 +47,10 @@ import * as ProjectService from "./project/ProjectService.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import { VcsAutomaticFetchInterval } from "./vcs/VcsAutomaticFetchInterval.ts";
-import { remoteRefreshFailureDelay } from "./vcs/VcsStatusBroadcaster.ts";
+import {
+  remoteRefreshFailureDelay,
+  VCS_STATUS_IDLE_POLL_MAX_DELAY,
+} from "./vcs/VcsStatusBroadcaster.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
@@ -203,7 +207,15 @@ const AUTO_PULL_MAX_PACING_DELAY = Duration.minutes(15);
 
 export interface AutoPullPacing {
   readonly interval: Duration.Duration;
-  readonly roots: Map<string, { readonly consecutiveFailures: number; readonly retryAtMs: number }>;
+  readonly roots: Map<
+    string,
+    {
+      readonly consecutiveFailures: number;
+      /** Checks in a row that had nothing to pull. */
+      readonly consecutiveIdle: number;
+      readonly retryAtMs: number;
+    }
+  >;
 }
 
 export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
@@ -230,6 +242,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
     (cwd) =>
       Effect.gen(function* () {
         const startedAtMs = yield* Clock.currentTimeMillis;
+        let pulled = false;
         const failure = yield* Effect.gen(function* () {
           // Startup checks once, so it waits for the fetch rather than reading the old references.
           // The remote status is cheap; the working-tree scan runs only for a checkout that is behind.
@@ -247,6 +260,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
 
           const result = yield* workflow.autoPullDefaultBranch(cwd, remote.branch);
           if (typeof result === "string") return yield* skip(result);
+          pulled = result.status === "pulled";
           yield* Effect.logDebug("Automatic project pull completed", {
             cwd,
             status: result.status,
@@ -262,9 +276,9 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
           return;
         }
         const finishedAtMs = yield* Clock.currentTimeMillis;
-        const consecutiveFailures = failure
-          ? (pacing.roots.get(cwd)?.consecutiveFailures ?? 0) + 1
-          : 0;
+        const previous = pacing.roots.get(cwd);
+        const consecutiveFailures = failure ? (previous?.consecutiveFailures ?? 0) + 1 : 0;
+        const consecutiveIdle = failure || pulled ? 0 : (previous?.consecutiveIdle ?? 0) + 1;
         const nextDelayMs = Math.max(
           Math.min(
             (finishedAtMs - startedAtMs) * AUTO_PULL_DURATION_PACING_FACTOR,
@@ -273,8 +287,19 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
           failure
             ? Duration.toMillis(remoteRefreshFailureDelay(consecutiveFailures, pacing.interval))
             : 0,
+          // Each check fetches over the network, so a root with nothing to pull backs off like an idle status poll.
+          consecutiveIdle > 0
+            ? Math.min(
+                Duration.toMillis(remoteRefreshFailureDelay(consecutiveIdle, pacing.interval)),
+                Duration.toMillis(VCS_STATUS_IDLE_POLL_MAX_DELAY),
+              )
+            : 0,
         );
-        pacing.roots.set(cwd, { consecutiveFailures, retryAtMs: finishedAtMs + nextDelayMs });
+        pacing.roots.set(cwd, {
+          consecutiveFailures,
+          consecutiveIdle,
+          retryAtMs: finishedAtMs + nextDelayMs,
+        });
         if (failure) {
           yield* Effect.logWarning("Automatic project pull failed", {
             cwd,
@@ -754,7 +779,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       }),
     );
     yield* Effect.logDebug("startup phase: complete");
-    yield* flushCompileCache;
+    yield* forkParked(warmCompileCache);
   }).pipe(
     Effect.withSpan("server.startup", {
       kind: "server",
@@ -763,6 +788,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         "server.mode": serverConfig.mode,
         "server.port": serverConfig.port,
         "server.host": serverConfig.host ?? "default",
+        "server.compile_cache": compileCacheState(),
       },
     }),
   );

@@ -1,3 +1,4 @@
+export * from "./browserCredential.ts";
 export * from "./baseSchemas.ts";
 export * from "./externalHistory.ts";
 export * from "./canonicalDigest.ts";
@@ -31,6 +32,11 @@ export * from "./checkpointDiff.ts";
 export * from "./model.ts";
 export * from "./keybindings.ts";
 export * from "./server.ts";
+export * from "./plugins.ts";
+export * from "./pluginCatalog.ts";
+export * from "./pluginPreview.ts";
+export * from "./peekabooAccess.ts";
+export * from "./threadPolicy.ts";
 export * from "./settings.ts";
 export * from "./managedPolicy.ts";
 export * from "./agentTools.ts";
@@ -85,6 +91,7 @@ export * from "./worktreeSetup.ts";
 export * from "./secretRequest.ts";
 export * from "./agentFeedback.ts";
 export * from "./secretReference.ts";
+export * from "./secretProvider.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 

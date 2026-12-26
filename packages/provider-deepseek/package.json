@@ -18,7 +18,7 @@
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit",
-    "test": "vp test run --config ../../vite.config.ts --dir ."
+    "test": "rs test run -c ../../rstack.config.ts"
   },
   "dependencies": {
     "@t3tools/contracts": "workspace:*",
@@ -28,9 +28,10 @@
     "effect": "catalog:"
   },
   "devDependencies": {
-    "@effect/vitest": "catalog:",
+    "@effect/platform-node": "catalog:",
+    "@rstest/core": "catalog:",
     "@types/node": "catalog:",
     "effect-acp": "workspace:*",
-    "vite-plus": "catalog:"
+    "effect-rstest": "catalog:"
   }
 }

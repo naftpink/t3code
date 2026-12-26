@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { it } from "@effect/vitest";
+import { it } from "effect-rstest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -10,13 +10,22 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { createModelSelection } from "@t3tools/shared/model";
-import { expect } from "vite-plus/test";
+import { expect } from "@rstest/core";
 
-import { CodexSettings, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  CodexSettings,
+  ProviderInstanceId,
+  TextGenerationError,
+  type TurnTokenUsage,
+} from "@t3tools/contracts";
 
 import * as ServerConfig from "../config.ts";
 import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import type {
+  ProviderTextGeneration,
+  ProviderTextGenerationRuntime,
+} from "@t3tools/provider-core/server/textGeneration";
+import { ReportUsage } from "@t3tools/provider-core/server/textGenerationOperations";
 import { makeCodexTextGeneration } from "./CodexTextGeneration.ts";
 import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
@@ -29,6 +38,8 @@ const DEFAULT_TEST_MODEL_SELECTION = createModelSelection(
 const layerCodexTextGenerationTest = ServerConfig.ServerConfig.layerTest(process.cwd(), {
   prefix: "t3code-codex-text-generation-test-",
 }).pipe(Layer.provideMerge(NodeServices.layer));
+
+const isTextGenerationError = Schema.is(TextGenerationError);
 
 interface FakeCodexInput {
   output: string;
@@ -45,6 +56,9 @@ interface FakeCodexInput {
   requiredArgs?: ReadonlyArray<string>;
   forbidArg?: string;
   disabledFeatures?: ReadonlyArray<string>;
+  isolatedConfigMustContain?: ReadonlyArray<string>;
+  effectiveConfig?: Record<string, unknown>;
+  allowedModelProviders?: ReadonlyArray<string>;
   stdinMustContain?: string;
   stdinMustNotContain?: string;
   mcpServers?: ReadonlyArray<{ name: string; enabled: boolean }> | number;
@@ -69,6 +83,9 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
     requiredArgs: input.requiredArgs ?? [],
     forbidArg: input.forbidArg ?? null,
     disabledFeatures: input.disabledFeatures ?? [],
+    isolatedConfigMustContain: input.isolatedConfigMustContain ?? [],
+    effectiveConfig: input.effectiveConfig ?? {},
+    allowedModelProviders: input.allowedModelProviders ?? null,
     stdinMustContain: input.stdinMustContain ?? null,
     stdinMustNotContain: input.stdinMustNotContain ?? null,
     mcpServers: input.mcpServers ?? [],
@@ -97,6 +114,19 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         "const args = process.argv.slice(2);",
         'if (args.includes("--version")) {',
         '  console.log(check.cliProbeVersion === null ? "unknown" : `codex-cli ${check.cliProbeVersion}`);',
+        "  process.exit(0);",
+        "}",
+        'if (args[0] === "app-server") {',
+        '  const { createInterface } = await import("node:readline");',
+        "  const results = {",
+        "    initialize: { userAgent: `T3 Code/${check.cliProbeVersion} (test)`, codexHome: process.env.CODEX_HOME, platformFamily: 'unix', platformOs: 'test' },",
+        '    "config/read": { config: check.effectiveConfig },',
+        '    "configRequirements/read": { requirements: { allowedModelProviders: check.allowedModelProviders } },',
+        "  };",
+        "  for await (const line of createInterface({ input: process.stdin })) {",
+        "    const { id, method } = JSON.parse(line);",
+        '    if (id !== undefined) process.stdout.write(JSON.stringify({ id, result: results[method] }) + "\\n");',
+        "  }",
         "  process.exit(0);",
         "}",
         'const isMcpList = args.includes("mcp") && args.includes("list");',
@@ -140,6 +170,9 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         "for (const name of check.disabledFeatures) {",
         '  const last = args.filter(arg => arg.startsWith("features." + name + "=")).at(-1);',
         '  if (last !== "features." + name + "=false") fail("feature not disabled: " + name, 8);',
+        "}",
+        "for (const text of check.isolatedConfigMustContain) {",
+        '  if (!NodeFS.readFileSync(process.env.CODEX_HOME + "/config.toml", "utf8").includes(text)) fail("isolated config missing: " + text, 17);',
         "}",
         "if (check.requireIsolatedHome) {",
         "  const home = process.env.CODEX_HOME;",
@@ -253,6 +286,7 @@ function withFakeCodexEnv<A, E, R>(
     models?: ReadonlyArray<string>;
     resolvedRuntime?: "managed" | "existing";
     defaultModel?: string;
+    preparedModelIds?: ReadonlyArray<string>;
     customModels?: ReadonlyArray<string>;
     managedRuntime?: boolean;
     configToml?: string;
@@ -294,6 +328,7 @@ function withFakeCodexEnv<A, E, R>(
             revision: "test",
           })
         : undefined,
+      input.preparedModelIds,
     );
     const result = yield* effectFn(textGeneration);
     if (input.requireIsolatedHome)
@@ -483,6 +518,169 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
     );
   });
 
+  it.effect.each([
+    {
+      name: "a completed turn",
+      events: [
+        {
+          type: "turn.completed",
+          usage: { input_tokens: 9, cached_input_tokens: 0, output_tokens: 4 },
+        },
+      ],
+      usage: { usageStatus: "complete", inputTokens: 9, cachedInputTokens: 0, outputTokens: 4 },
+    },
+    {
+      name: "a failed turn with partial usage",
+      exitCode: 1,
+      events: [{ type: "turn.failed", usage: { input_tokens: 9 } }],
+      usage: { usageStatus: "partial", inputTokens: 9 },
+      failure: "Codex CLI command failed",
+    },
+    {
+      name: "a turn without usage",
+      events: [{ type: "turn.completed" }],
+      usage: { usageStatus: "unavailable" },
+    },
+    {
+      name: "a zero placeholder as missing usage",
+      events: [{ type: "turn.completed", usage: { input_tokens: 0, output_tokens: 0 } }],
+      usage: { usageStatus: "unavailable" },
+    },
+    {
+      name: "a dropped response, without letting Codex resend it",
+      events: [
+        { type: "error", message: "Reconnecting... 1/5" },
+        { type: "turn.completed", usage: { input_tokens: 9, output_tokens: 4 } },
+      ],
+      failure: "Stopped before reconnecting",
+    },
+  ])("bills one feature attempt on a custom Codex route and records $name", (scenario) =>
+    Effect.gen(function* () {
+      const reported: TurnTokenUsage[] = [];
+      const exit = yield* withFakeCodexEnv(
+        {
+          output: JSON.stringify({ answer: "ok" }),
+          configToml: `model_provider = "private"\n[model_providers.private]\nbase_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\n`,
+          launchArgs: "-c model_providers.private.stream_max_retries=5",
+          requireIsolatedHome: true,
+          disabledFeatures: ["unbounded_connection_retries"],
+          isolatedConfigMustContain: ["request_max_retries = 0", "stream_max_retries = 0"],
+          events: scenario.events,
+          ...(scenario.exitCode !== undefined && { exitCode: scenario.exitCode }),
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const generate = (textGeneration as ProviderTextGenerationRuntime).generateFeature;
+            if (generate === undefined) return yield* Effect.die("feature generation missing");
+            return yield* generate({
+              cwd: process.cwd(),
+              modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+              prompt: "Answer.",
+              outputSchema: Schema.Struct({ answer: Schema.String }),
+              beforeDispatch: Effect.void,
+            }).pipe(Effect.exit);
+          }),
+      ).pipe(
+        Effect.provideService(ReportUsage, (usage) => Effect.sync(() => reported.push(usage))),
+      );
+      if (scenario.failure === undefined) expect(exit).toEqual(Exit.succeed({ answer: "ok" }));
+      else expect(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "").toContain(scenario.failure);
+      expect(reported).toEqual(
+        scenario.usage === undefined
+          ? []
+          : [{ usageScope: "main_agent", hasSubagents: false, ...scenario.usage }],
+      );
+    }),
+  );
+
+  const retriesOff = ["request_max_retries = 0", "stream_max_retries = 0"];
+  it.effect.each([
+    {
+      route: "a custom provider",
+      configToml: `model_provider = "private"\n[model_providers.private]\nbase_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\n`,
+      requireIsolatedHome: true,
+      isolatedConfigMustContain: retriesOff,
+    },
+    {
+      route: "the built-in provider, whose endpoint only Codex knows",
+      configToml: `[model_providers.t3-openai]\nbase_url = "http://127.0.0.1:1/v1"\n`,
+      effectiveConfig: {
+        openai_base_url: "http://127.0.0.1:2/v1",
+        model_providers: { "t3-openai": { base_url: "http://127.0.0.1:1/v1" } },
+      },
+      isolatedConfigMustContain: [
+        'model_provider = "t3-openai-copy"',
+        'base_url = "http://127.0.0.1:2/v1"',
+        // One block, because the user's own provider above has its retries turned off too.
+        ["requires_openai_auth = true", ...retriesOff].join("\n"),
+      ],
+    },
+    {
+      route: "the built-in provider a managed policy requires",
+      configToml: "",
+      allowedModelProviders: ["openai"],
+      requireIsolatedHome: "empty routing",
+    },
+    {
+      route: "a provider that only a managed layer selects",
+      configToml: "",
+      effectiveConfig: { model_provider: "managed" },
+      requireIsolatedHome: "empty routing",
+    },
+  ] as const)("routes a Codex feature call through $route", ({ route: _, ...input }) =>
+    withFakeCodexEnv(
+      {
+        ...input,
+        output: JSON.stringify({ answer: "ok" }),
+        disabledFeatures: ["unbounded_connection_retries"],
+        events: [{ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }],
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generate = (textGeneration as ProviderTextGenerationRuntime).generateFeature;
+          if (generate === undefined) return yield* Effect.die("feature generation missing");
+          const result = yield* generate({
+            cwd: process.cwd(),
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+            prompt: "Answer.",
+            outputSchema: Schema.Struct({ answer: Schema.String }),
+            beforeDispatch: Effect.void,
+          });
+          expect(result).toEqual({ answer: "ok" });
+        }),
+    ),
+  );
+
+  it.effect("reports the error Codex gave for a feature call, not its warnings", () =>
+    withFakeCodexEnv(
+      {
+        output: "",
+        exitCode: 1,
+        stderr: "WARNING: approvals are disabled",
+        events: [{ type: "error", message: "You have hit your usage limit." }],
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generate = (textGeneration as ProviderTextGenerationRuntime).generateFeature;
+          if (generate === undefined) return yield* Effect.die("feature generation missing");
+          const detail = yield* generate({
+            cwd: process.cwd(),
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+            prompt: "Answer.",
+            outputSchema: Schema.Struct({ answer: Schema.String }),
+            beforeDispatch: Effect.void,
+          }).pipe(
+            Effect.match({
+              onFailure: (error) => (isTextGenerationError(error) ? error.detail : ""),
+              onSuccess: () => "",
+            }),
+          );
+          expect(detail).toContain("You have hit your usage limit.");
+          expect(detail).not.toContain("WARNING");
+        }),
+    ),
+  );
+
   it.effect("preserves a service tier when an existing runtime resolves its executable", () =>
     withFakeCodexEnv(
       {
@@ -503,6 +701,29 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
         }),
     ),
   );
+  it.effect("passes a prepared Codex model ID verbatim and rejects an old direct selection", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ title: "Prepared title" }),
+        models: ["gpt-6-astra"],
+        preparedModelIds: ["Vendor/Model"],
+        requireArg: "--model Vendor/Model",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generate = (model: string) =>
+            textGeneration.generateThreadTitle({
+              cwd: process.cwd(),
+              message: "Name this change",
+              modelSelection: createModelSelection(ProviderInstanceId.make("codex"), model),
+            });
+          expect(yield* generate("Vendor/Model")).toEqual({ title: "Prepared title" });
+          const unavailable = yield* Effect.flip(generate("gpt-6-astra"));
+          expect(unavailable.detail).toBe("Choose a model from the prepared provider catalog.");
+        }),
+    ),
+  );
+
   it.effect("drops the requested model's options when falling back to another model", () =>
     withFakeCodexEnv(
       {

@@ -29,6 +29,7 @@ import {
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
+  hasUnavailablePluginContext,
   restoreAttachmentOnlyBootstrapPrompt,
   stripAttachmentOnlyBootstrapPrompt,
 } from "@t3tools/shared/composerContextReferences";
@@ -135,6 +136,9 @@ export async function submitQueuedRunEdit(input: {
   const m = await getMessages();
   const { environmentId, draftTarget, editing, content } = input;
   const editText = trimMessageText(content.prompt);
+  // The edit draft holds no plugin records; the queued message's own would be saved back unread.
+  if (hasUnavailablePluginContext(editText, editing.context?.records))
+    return m(msg("This context is no longer available. Remove it or attach it again."));
   const newAttachments = [...content.images, ...content.files];
   const uploadFiles = async (files: ReadonlyArray<ComposerFileAttachment>) => {
     const m = await getMessages();
@@ -513,7 +517,7 @@ export function useQueuedRunEdit(input: {
   });
 
   // The same move as the queued row's "Send now" while a turn runs.
-  const steerSavedRun = async (edited: EditingQueuedRun) => {
+  const steerSavedRun = async (edited: EditingQueuedRun, confirmOperatorSend?: () => void) => {
     const projection = appAtomRegistry.get(
       environmentThreadDetails.quietThreadAtom({ environmentId, threadId: edited.threadId }),
     )?.projection;
@@ -529,7 +533,7 @@ export function useQueuedRunEdit(input: {
     ) {
       return;
     }
-    await promoteQueuedRun({
+    const result = await promoteQueuedRun({
       environmentId,
       input: {
         threadId: edited.threadId,
@@ -537,6 +541,7 @@ export function useQueuedRunEdit(input: {
         targetRunId: workflow.activeRun.id,
       },
     });
+    if (result._tag === "Success") confirmOperatorSend?.();
   };
 
   const saveEdit = async (
@@ -545,6 +550,7 @@ export function useQueuedRunEdit(input: {
     submission?: {
       readonly dispatchMode: ComposerDispatchMode;
       readonly submissionIntent: ComposerSubmissionIntent;
+      readonly confirmOperatorSend?: (() => void) | undefined;
     },
   ) => {
     if (editing === null || isSaving) return;
@@ -639,7 +645,7 @@ export function useQueuedRunEdit(input: {
     // A plain submit means "Update queued message"; only the opposite-action shortcut or
     // modifier-click asks to steer, as it does for a new follow-up.
     if (submission?.submissionIntent === "alternate" && submission.dispatchMode === "steer") {
-      await steerSavedRun(editing);
+      await steerSavedRun(editing, submission.confirmOperatorSend);
     }
   };
 

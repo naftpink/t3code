@@ -1,4 +1,3 @@
-import "vite-plus/test/config";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -10,7 +9,6 @@ import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
 import rootPackageJson from "../../package.json" with { type: "json" };
 import packageJson from "./package.json" with { type: "json" };
-import { WeightedShardSequencer } from "./src/testUtils/weightedShardSequencer.ts";
 import { resolveCliExecutableTarget } from "./scripts/cliExecutableTarget.ts";
 
 // NSIS install time tracks file count, not bytes.
@@ -38,8 +36,6 @@ if (!TELEMETRY_CHANNELS.includes(telemetryChannel)) {
   );
 }
 
-// tsdown SEA needs one chunk (sourcemaps count) and Node >=25.7, so package separately.
-const packCodeIntelligenceWorker = process.env.T3CODE_PACK_CODE_INTELLIGENCE_WORKER === "1";
 // "bundle" emits the embedded CLI. "1" builds dist-exe/t3 from the bootstrap.
 const packMode = process.env.T3CODE_PACK_EXE;
 const packBootstrap = packMode === "1";
@@ -56,14 +52,11 @@ const packExecutableTarget = resolveCliExecutableTarget({
   hostArch: Effect.runSync(HostProcess.Architecture),
 });
 
-// The root config's `projects` route repo-root runs to package configs,
-// including this one. Inheriting them would make this config a container.
-const { projects: _rootTestProjects, ...baseTestConfig } = baseConfig.test ?? {};
 // Workspace cache configuration is invalid on a package config.
 const { run: _rootRunConfig, ...basePackageConfig } = baseConfig;
 
 export default mergeConfig(
-  { ...basePackageConfig, test: baseTestConfig },
+  basePackageConfig,
   defineConfig({
     run: {
       tasks: {
@@ -89,25 +82,13 @@ export default mergeConfig(
         },
       ],
       // SEA embeds one entry; expose the workers as hidden subcommands.
-      entry: packCodeIntelligenceWorker
-        ? ["src/project/knowledge/codeIntelligenceWorkerThread.ts"]
-        : packBootstrap
-          ? ["src/bin.ts"]
-          : packExecutable
-            ? ["src/binMain.ts"]
-            : [
-                "src/bin.ts",
-                "src/claude-history-worker.ts",
-                "src/project/knowledge/codeIntelligenceWorkerThread.ts",
-              ],
-      outDir: packCodeIntelligenceWorker
-        ? "dist-exe-code-intelligence-worker"
-        : packBootstrap
-          ? "dist-exe"
-          : packExecutable
-            ? cliAssetDir
-            : "dist",
-      sourcemap: !packExecutable && !packCodeIntelligenceWorker,
+      entry: packBootstrap
+        ? ["src/bin.ts"]
+        : packExecutable
+          ? ["src/binMain.ts"]
+          : ["src/bin.ts", "src/claude-history-worker.ts"],
+      outDir: packBootstrap ? "dist-exe" : packExecutable ? cliAssetDir : "dist",
+      sourcemap: !packExecutable,
       // V8 keeps every loaded module's source resident.
       minify: true,
       clean: true,
@@ -118,7 +99,7 @@ export default mergeConfig(
         // The SEA main can only resolve built-ins; bin.ts serves the CLI's chunks from SEA assets.
         ...(packBootstrap ? { codeSplitting: false } : {}),
       },
-      ...(!packCodeIntelligenceWorker && packBootstrap
+      ...(packBootstrap
         ? {
             exe: {
               ...packExecutableTarget,
@@ -127,7 +108,7 @@ export default mergeConfig(
               seaConfig: {
                 useCodeCache: false,
                 // The bootstrap loads the embedded CLI with require(esm).
-                execArgv: ["--require-module", "--liftoff-only"],
+                execArgv: ["--require-module"],
                 assets: cliAssets(cliAssetDir),
               },
             },
@@ -149,6 +130,9 @@ export default mergeConfig(
         __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
         __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
         __T3CODE_BUILD_RELAY_URL__: JSON.stringify(repoEnv.T3CODE_RELAY_URL?.trim() ?? ""),
+        __T3CODE_BUILD_PLUGIN_REGISTRY_URL__: JSON.stringify(
+          repoEnv.T3CODE_PLUGIN_REGISTRY_URL?.trim() ?? "",
+        ),
         __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
           repoEnv.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
         ),
@@ -165,17 +149,6 @@ export default mergeConfig(
           repoEnv.T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN?.trim() ?? "",
         ),
       },
-    },
-    test: {
-      // Parallel sqlite/git/worktree/orchestration tests introduce load-sensitive flakes.
-      fileParallelism: false,
-      sequence: { sequencer: WeightedShardSequencer },
-      setupFiles: [
-        "./src/testUtils/gitConfig.setup.ts",
-        "./src/testUtils/managedServiceEnv.setup.ts",
-      ],
-      hookTimeout: 120_000,
-      testTimeout: 120_000,
     },
   }),
 );

@@ -5,7 +5,7 @@ import {
   type PreviewSessionSnapshot,
   ThreadId,
 } from "@t3tools/contracts";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it } from "@rstest/core";
 
 import { type ClosedViewEntry, useClosedViewStore } from "./closedViewStore";
 
@@ -28,6 +28,37 @@ const snapshot: PreviewSessionSnapshot = {
 };
 
 describe("closedViewStore", () => {
+  it.each([
+    {
+      id: "bad",
+      kind: "panel-tab",
+      threadRef: refA,
+      surface: { kind: "plugin-preview", id: "plugin-preview:x", target: {} },
+    },
+    {
+      id: "bad",
+      kind: "panel-tab",
+      threadRef: refA,
+      surface: {
+        kind: "plugin-preview",
+        id: "plugin-preview:x",
+        target: { sessionId: "x", incarnation: "" },
+        title: "Screen",
+      },
+    },
+  ])("discards incomplete saved views %j while retaining valid history", async (entry) => {
+    const id = useClosedViewStore.getState().remember(diff(refA));
+    const { storage, name } = useClosedViewStore.persist.getOptions();
+    await storage!.setItem(name!, {
+      state: { entries: [entry as ClosedViewEntry, ...useClosedViewStore.getState().entries] },
+      version: 1,
+    });
+    await useClosedViewStore.persist.rehydrate();
+    expect(useClosedViewStore.persist.hasHydrated()).toBe(true);
+    expect(useClosedViewStore.getState().entries).toEqual([{ ...diff(refA), id }]);
+    expect(() => useClosedViewStore.getState().remember(diff(refA))).not.toThrow();
+  });
+
   it("keeps private tabs available in memory without saving their metadata", async () => {
     const store = useClosedViewStore.getState();
     const publicId = store.remember(diff(refA));
@@ -53,6 +84,13 @@ describe("closedViewStore", () => {
       surface: { id: "side-chat:side", kind: "side-chat", threadId: "side" } as never,
     });
     const publicId = store.remember(diff(refA));
+    const panel = {
+      kind: "plugin-panel",
+      id: "plugin-panel:example%2Finspect",
+      contributionId: "example/inspect",
+      title: "Inspect",
+    } as const;
+    const panelId = store.remember({ kind: "panel-tab", threadRef: refA, surface: panel });
     const browserId = store.remember({
       kind: "browser",
       threadRef: refA,
@@ -72,6 +110,12 @@ describe("closedViewStore", () => {
           {},
           { kind: "browser" },
           { kind: "browser", snapshot: null },
+          {
+            id: "mismatched",
+            kind: "panel-tab",
+            threadRef: refA,
+            surface: { ...panel, id: "plugin-panel:other" },
+          },
           ...useClosedViewStore.getState().entries,
         ] as ClosedViewEntry[],
       },
@@ -81,6 +125,7 @@ describe("closedViewStore", () => {
     expect(useClosedViewStore.persist.hasHydrated()).toBe(true);
     expect(useClosedViewStore.getState().entries.map((entry) => entry.id)).toEqual([
       browserId,
+      panelId,
       publicId,
       sideChatId,
     ]);

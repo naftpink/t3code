@@ -5,7 +5,7 @@ import {
   encodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@rstest/core";
 
 import { importPastedComposerText, readPastedComposerClipboard } from "./composerInlineTokenPaste";
 
@@ -51,6 +51,20 @@ describe("importPastedComposerText", () => {
       "text/plain": String.raw`[Fix \[login\]](https://app.t3.codes/threads/env-1/thread-1)`,
     });
     expect(importPastedComposerText(withBrackets, importAll([]))).toBe(chip("Fix login"));
+  });
+
+  it("removes a link the import gives an empty id and keeps one it refuses", () => {
+    const text =
+      "Use [Removed](t3-context://v1/plugin/removed)[Refused](t3-context://v1/plugin/refused)";
+    const pasted = clipboard({ "text/plain": text });
+    const context: ComposerContextClipboardFragment = {
+      version: 1,
+      source: { environmentId: thread.environmentId },
+      records: [threadContextRecord(thread, "Any record")],
+    };
+    expect(importPastedComposerText({ ...pasted, context }, () => new Map([["removed", ""]]))).toBe(
+      "Use [Refused](t3-context://v1/plugin/refused)",
+    );
   });
 
   it("imports CRLF and CR clipboard text with LF line breaks", () => {

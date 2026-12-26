@@ -1,7 +1,10 @@
 name: Fork CI
 
 on:
+  # Pull requests run only when someone adds the run-ci label. Remove and add it
+  # again to test a newer commit.
   pull_request:
+    types: [labeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -9,14 +12,15 @@ on:
 permissions:
   contents: read
 
+# An unrelated label gets its own group, so it cannot cancel or replace a real run.
 concurrency:
-  group: fork-ci-${{ github.event.pull_request.number || github.ref }}
+  group: fork-ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && format('-ignored-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
     name: Changes
-    if: github.repository != 'pingdotgg/t3code'
+    if: github.repository != 'pingdotgg/t3code' && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -40,8 +44,6 @@ jobs:
           git sparse-checkout set --no-cone '/*' '!/.repos/' '!/apps/mobile/modules/t3-terminal/Vendor/**/*.a'
           git checkout --detach FETCH_HEAD
 
-      # Mirrors ci.yml: the repository has no self-hosted runners, so a workflow
-      # that selects one fails here, before any other job starts.
       - name: Check workflow runner labels
         run: |
           python3 -B .github/scripts/check-runner-labels.test.py
@@ -58,6 +60,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       desktop_version: ${{ steps.desktop_bundle.outputs.version }}
+      desktop_arches: ${{ steps.desktop_bundle.outputs.arches }}
     steps:
       - name: Checkout
         env:
@@ -105,6 +108,15 @@ jobs:
         id: desktop_bundle
         if: needs.changes.outputs.desktop_launch != 'false'
         run: |
+          # The nightly tests both installers. Catch Intel packaging changes before merge
+          # without running a second build for every change to the sidebar.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^1 HEAD -- \
+            .github/workflows/{fork-ci,fork-release,release-desktop}.yml .github/scripts/codesign-with-retry.sh \
+            scripts/{build-desktop-artifact,smoke-desktop-app}.ts; then
+            echo 'arches=["arm64","x64"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'arches=["arm64"]' >> "$GITHUB_OUTPUT"
+          fi
           mv apps/server/dist/client/.vite/manifest.json apps/server/dist/client/vite-manifest.release.json
           echo "version=$(node -p "require('./apps/desktop/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Upload desktop bundle
@@ -119,12 +131,16 @@ jobs:
           retention-days: 1
 
   desktop_launch:
-    name: Packaged macOS arm64 check
+    name: Packaged macOS ${{ matrix.arch }} check
     needs: [changes, checks]
     if: needs.changes.outputs.desktop_launch != 'false'
     permissions:
       actions: read
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.checks.outputs.desktop_arches || '["arm64"]') }}
     # This executes PR code without passing signing secrets or publishing a release.
     uses: ./.github/workflows/release-desktop.yml
     with:
@@ -136,13 +152,12 @@ jobs:
       clerk_jwt_template: ""
       clerk_cli_oauth_client_id: ""
       relay_url: ""
-      label: macOS arm64 check
-      runner: macos-latest
+      label: macOS ${{ matrix.arch }} check
       platform: mac
       target: dmg
-      arch: arm64
-      rust_target: aarch64-apple-darwin
-      resource_key: darwin-arm64
+      arch: ${{ matrix.arch }}
+      rust_target: ${{ matrix.arch == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
+      resource_key: darwin-${{ matrix.arch }}
       require_macos_signing: false
       cli_archive: false
       launch_check: true
@@ -175,6 +190,87 @@ jobs:
         run: |
           python3 -B .github/scripts/stage-preview-bundle.test.py
           node --test .github/scripts/check-nightly-release.test.cjs .github/scripts/vercel-deployment-output.test.cjs .github/scripts/workflow-credentials.test.cjs
+      - name: Measure Linux child memory attribution
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        working-directory: scripts
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- metrics/server metrics/core; then exit 0; fi
+          timeout --kill-after=5s 45s node --expose-gc --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { spawn } from "node:child_process";
+          import { once } from "node:events";
+          import { appendFileSync } from "node:fs";
+          import * as NodeServices from "@effect/platform-node/NodeServices";
+          import * as Effect from "effect/Effect";
+          import { linuxMemory } from "./metrics/server/linuxMemory.ts";
+
+          const child = spawn(process.execPath, ["--expose-gc", "-e", `
+            process.on("message", (command) => {
+              if (command === "allocate") globalThis.pages = Buffer.alloc(64 * 1024 * 1024, 1);
+              gc();
+              gc();
+              setTimeout(() => process.send("settled"), 1000);
+            });
+            process.send("ready");
+          `], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+          // Both samples follow the same GC and idle time in the child and the parent.
+          const sample = async (command) => {
+            const settled = once(child, "message");
+            child.send(command);
+            await settled;
+            gc();
+            gc();
+            const { server, children, cgroup } = await Effect.runPromise(
+              linuxMemory(process.pid).pipe(Effect.provide(NodeServices.layer)),
+            );
+            return { parent: server, child: children?.find(p => p.pid === child.pid), cgroup };
+          };
+          try {
+            await once(child, "message");
+            // The first read loads code into the parent, which is not the growth under test.
+            await sample("settle");
+            const before = await sample("settle");
+            const after = await sample("allocate");
+            const report = JSON.stringify({ before, after }, null, 2);
+            console.log(report);
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
+              "### Linux memory attribution (bytes)",
+              "Synthetic Node parent and child before and after touching 64 MiB in the child.",
+              `Cgroup counters cover everything in ${after.parent.cgroupPath} and below it, including the runner's own processes there.`,
+              "No T3 server or provider workload.",
+              "~~~json", report, "~~~", "",
+            ].join("\n"));
+            for (const { parent, child, cgroup } of [before, after]) {
+              for (const memory of [parent, child]) {
+                assert(memory?.rssBytes > 0, "process RSS is unavailable");
+                assert(memory.pssBytes > 0, "process PSS is unavailable");
+              }
+              assert(parent.cgroupPath, "the parent's cgroup is unknown");
+              assert.equal(child.cgroupPath, parent.cgroupPath, "the child left the measured cgroup");
+              assert(cgroup, "cgroup v2 memory is unavailable");
+              for (const counter of ["currentBytes", "peakBytes", "anonBytes", "fileBytes"]) {
+                assert(cgroup[counter] > 0, `cgroup ${counter} is unavailable`);
+              }
+              // A runner can have swap accounting enabled without swapping any pages.
+              for (const counter of ["swapBytes", "peakSwapBytes"]) {
+                const value = cgroup[counter];
+                assert(Number.isSafeInteger(value) && value >= 0, `invalid cgroup ${counter}: ${value}`);
+              }
+            }
+            assert(before.child.startTicks > 0, "child start time is unavailable");
+            assert.equal(after.child.startTicks, before.child.startTicks);
+            for (const counter of ["rssBytes", "pssBytes"]) {
+              const growth = after.child[counter] - before.child[counter];
+              assert(growth >= 48 * 1024 * 1024, `child ${counter} grew by only ${growth}`);
+              // The child's pages must not be charged to the parent.
+              const parentGrowth = after.parent[counter] - before.parent[counter];
+              assert(parentGrowth < 16 * 1024 * 1024, `parent ${counter} grew by ${parentGrowth}`);
+            }
+          } finally {
+            child.kill();
+          }
+          NODE
       - name: Test affected packages
         if: needs.changes.outputs.test != 'false'
         env:
@@ -253,7 +349,7 @@ jobs:
     name: Mobile native checks
     needs: changes
     if: needs.changes.outputs.mobile_native != 'false'
-    runs-on: macos-latest
+    runs-on: ${{ github.repository == 'ScriptedAlchemy/t3code' && github.actor_id == github.repository_owner_id && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.user.id == github.repository_owner_id && github.event.pull_request.head.repo.full_name == github.repository)) && 'macbook-pro' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -273,14 +369,23 @@ jobs:
             args:
               - --filter=@t3tools/scripts...
       - name: Install native analysis tools
-        run: brew bundle install --file apps/mobile/Brewfile
+        run: |
+          if [[ "${{ runner.environment }}" == "github-hosted" ]]; then
+            brew bundle install --file apps/mobile/Brewfile
+          else
+            brew bundle check --no-upgrade --file apps/mobile/Brewfile
+            # SourceKitten needs the standalone Swift toolchain on the MacBook.
+            echo "XCODE_DEFAULT_TOOLCHAIN_OVERRIDE=/Library/Developer/CommandLineTools" >> "$GITHUB_ENV"
+          fi
       # vp run loads every package config, and the server config needs packages this job skips.
       - name: Lint mobile native sources
         run: node scripts/mobile-native-static-check.ts
 
   check:
-    name: Fork Check
-    if: ${{ !cancelled() && github.repository != 'pingdotgg/t3code' }}
+    # A skipped job satisfies a required check, so an ignored label reports another name.
+    name: ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') && 'Fork Check' || 'Fork Check (label ignored)' }}
+    # `always()` so a cancelled run fails this check instead of skipping it.
+    if: ${{ always() && github.repository != 'pingdotgg/t3code' && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') }}
     needs: [changes, checks, desktop_launch, clients, web, rust, mobile_native]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

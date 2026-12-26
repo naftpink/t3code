@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { mSource, msg, T, useGT, useMessages } from "gt-react";
+import type { OperatorActivity } from "./plugins/operatorActivity";
+import { useWorkspacePanelActions } from "./plugins/useFollowWorkspacePanel";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import {
   preloadPullRequestDetailPanel,
@@ -14,7 +16,8 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import { Atom } from "effect/reactivity";
 import { useProjects, useServerConfigs } from "~/state/entities";
-import { environmentThreadShells } from "~/state/threads";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentThreadShells, threadFamilies } from "~/state/threads";
 import type {
   ContextMenuItem,
   EnvironmentId,
@@ -23,6 +26,7 @@ import type {
   ProjectId,
   PullRequestState,
   ResolvedKeybindingsConfig,
+  ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
@@ -47,6 +51,7 @@ import {
   Bot,
   CircleDotIcon,
   Smartphone,
+  Monitor,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -55,6 +60,7 @@ import {
   Globe2,
   MessagesSquare,
   Plus,
+  Puzzle,
   TerminalSquare,
   Volume2Icon,
   VolumeOffIcon,
@@ -123,6 +129,7 @@ import { FaviconImage } from "./preview/PreviewFaviconIcon";
 import { previewBridge } from "./preview/previewBridge";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { preventThumbButtonFocus, takeThumbButtonNavigation } from "./preview/thumbButtons";
+import { TitleWithProject, useOtherProjectName, withProjectName } from "./chat/otherProjectName";
 import { PierreEntryIcon } from "./chat/PierreEntryIcon";
 import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
 import { resolvePullRequestReferenceHost } from "./pullRequest/pullRequestDetail.logic";
@@ -150,6 +157,8 @@ export interface RightPanelTabsProps {
   inlineSize?: PreviewPanelInlineSize;
   layoutControls?: ReactNode;
   selectionScope?: string | null;
+  operatorOwnerProjectId?: ProjectId | undefined;
+  pluginThreadRef?: ScopedThreadRef | undefined;
   surfaces: readonly RightPanelSurface[];
   environmentId: EnvironmentId | null;
   activeSurfaceId: string | null;
@@ -183,6 +192,7 @@ export interface RightPanelTabsProps {
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
   onAddDevice: () => void;
+  onAddPluginPreviews?: (() => void) | undefined;
   /** Absent where subagents are not offered (e.g. non-thread pages). */
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
@@ -367,6 +377,7 @@ function SurfaceMenuItem(props: {
 }
 
 function RightPanelEmptyState(props: {
+  pluginPanels: ReturnType<typeof useWorkspacePanelActions>;
   open: boolean;
   onAddBrowser: () => void;
   onAddBrowserInProfile: (profileId: string) => void;
@@ -377,6 +388,7 @@ function RightPanelEmptyState(props: {
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
   onAddDevice: () => void;
+  onAddPluginPreviews?: (() => void) | undefined;
   /** Absent where subagents are not offered. */
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
@@ -456,6 +468,18 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.device),
       onClick: props.onAddDevice,
     },
+    ...(props.onAddPluginPreviews
+      ? [
+          {
+            label: msg("Preview sessions"),
+            icon: Monitor,
+            shortcut: "V",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddPluginPreviews,
+          },
+        ]
+      : []),
     ...(props.onAddSubagents
       ? [
           {
@@ -649,17 +673,44 @@ function RightPanelEmptyState(props: {
               />
             ),
           )}
+          {props.pluginPanels.map((panel) => (
+            <Button key={panel.id} variant="ghost" size="sm" onClick={panel.onOpen}>
+              <Puzzle />
+              <span className="min-w-0 flex-1 truncate text-start" dir={textDirection(panel.title)}>
+                {panel.title}
+              </span>
+            </Button>
+          ))}
         </div>
       </div>
     </div>
   );
 }
 
+const operatorActivityBySurface = {
+  preview: "preview",
+  terminal: "terminal",
+  files: "file",
+  file: "file",
+  diff: "diff",
+  "pull-request": "pr",
+  issue: "issue",
+  device: "device",
+  subagents: "subagent",
+  "plugin-panel": undefined,
+  "plugin-preview": undefined,
+  "pull-requests": undefined,
+  thread: undefined,
+  "linked-thread": undefined,
+  "workflow-run": undefined,
+} satisfies Record<RightPanelSurface["kind"], OperatorActivity["kind"] | undefined>;
+
 function surfaceTitle(
   surface: RightPanelSurface,
   sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
   terminalLabelsById: ReadonlyMap<string, string>,
   resolve: MessageResolver = mSource,
+  pluginPanels: ReturnType<typeof useWorkspacePanelActions> = [],
 ): string {
   switch (surface.kind) {
     case "diff":
@@ -684,11 +735,17 @@ function surfaceTitle(
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
+    case "plugin-preview":
+      return surface.target === null ? resolve(msg("Preview sessions")) : surface.title;
     case "device":
       return surface.title ?? surface.target?.name ?? resolve(msg("Device"));
     case "thread":
       // Until the thread's own title loads.
       return resolve(msg("Thread"));
+    case "plugin-panel":
+      return (
+        pluginPanels.find((panel) => panel.id === surface.contributionId)?.title ?? surface.title
+      );
     case "workflow-run":
       return surface.title;
     case "linked-thread":
@@ -756,6 +813,10 @@ function SurfaceIcon({
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
 }) {
   switch (surface.kind) {
+    case "plugin-panel":
+      return <Puzzle className="size-3 shrink-0" />;
+    case "plugin-preview":
+      return <Monitor className="size-3 shrink-0" />;
     case "preview":
       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
     case "diff":
@@ -838,6 +899,7 @@ function sideChatTabState(shell: EnvironmentThreadShell | null) {
 const NO_THREAD_SHELL = Atom.make<EnvironmentThreadShell | null>(null);
 const selectIsSubagentTab = (shell: EnvironmentThreadShell | null) =>
   shell !== null && shell.lineage.sideChat !== true;
+const selectProjectId = (shell: EnvironmentThreadShell | null) => shell?.projectId;
 const selectSideChatTabTitle = (shell: EnvironmentThreadShell | null) =>
   shell === null
     ? null
@@ -1073,6 +1135,7 @@ function RightPanelTab(
     previewCapturedUrl: string | null;
     theme: "light" | "dark";
     environmentId: EnvironmentId | null;
+    ownerProjectId: ProjectId | undefined;
     pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
     subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
     renaming: boolean;
@@ -1084,6 +1147,7 @@ function RightPanelTab(
   const messages = useMessages();
   const {
     surface,
+    environmentId,
     audio,
     audioRuntimeTabId,
     onActivate,
@@ -1113,14 +1177,25 @@ function RightPanelTab(
       strip.style.removeProperty("--selected-tab-drag-transform");
     };
   }, [groupTranslation, tabListRef]);
+  const tabThreadId = surface.kind === "thread" ? surface.threadId : undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an inactive tab still needs its title and status after the thread pane unmounts
+  useEffect(() => {
+    if (environmentId === null || tabThreadId === undefined) return;
+    return threadFamilies.mount(appAtomRegistry, environmentId, tabThreadId, {
+      onlyWhenMissing: true,
+    });
+  }, [environmentId, tabThreadId]);
   const sideChatShellAtom =
-    surface.kind === "thread" && props.environmentId !== null
-      ? environmentThreadShells.quietThreadShellAtom(
-          scopeThreadRef(props.environmentId, surface.threadId),
-        )
+    tabThreadId !== undefined && environmentId !== null
+      ? environmentThreadShells.quietThreadShellAtom(scopeThreadRef(environmentId, tabThreadId))
       : NO_THREAD_SHELL;
   const sideChatTitle = useAtomValue(sideChatShellAtom, selectSideChatTabTitle);
-  const title = sideChatTitle ?? props.title;
+  const projectName = useOtherProjectName(
+    environmentId,
+    useAtomValue(sideChatShellAtom, selectProjectId),
+    props.ownerProjectId,
+  );
+  const title = withProjectName(projectName, sideChatTitle ?? props.title);
   const sideChatState = useAtomValue(sideChatShellAtom, sideChatTabState);
   const subagentsTabState =
     surface.kind !== "subagents" ||
@@ -1133,6 +1208,8 @@ function RightPanelTab(
           ? "needs input"
           : "running";
   const tabActivityState = sideChatState ?? subagentsTabState;
+  const isSubagentTab = useAtomValue(sideChatShellAtom, selectIsSubagentTab);
+  const subagentThreadId = isSubagentTab ? tabThreadId : undefined;
   const content = (
     <>
       <PanelTabCloseButton label={gt`Close ${{ title }}`} onClick={() => onClose(surface)}>
@@ -1141,7 +1218,7 @@ function RightPanelTab(
           previewUrl={props.previewUrl}
           previewCapturedUrl={props.previewCapturedUrl}
           theme={props.theme}
-          environmentId={props.environmentId}
+          environmentId={environmentId}
           pullRequestStatusSeed={props.pullRequestStatusSeed}
           subagentsStatus={props.subagentsStatus}
         />
@@ -1222,21 +1299,18 @@ function RightPanelTab(
               onFocus={props.active ? undefined : () => preloadRightPanelSurface(surface.kind)}
               onClick={(event) => onActivate(surface, event.shiftKey)}
             >
-              <span
-                className={cn("truncate", isPreviewFileSurface(surface) && "italic")}
-                dir={sideChatTitle === null ? undefined : textDirection(title)}
-              >
-                {title}
-              </span>
+              {sideChatTitle === null ? (
+                <span className={cn("truncate", isPreviewFileSurface(surface) && "italic")}>
+                  {title}
+                </span>
+              ) : (
+                <TitleWithProject title={sideChatTitle} project={projectName} />
+              )}
             </button>
           }
           label={
             surface.kind === "device" ? (
-              <DeviceTabTooltip
-                surface={surface}
-                environmentId={props.environmentId}
-                title={title}
-              />
+              <DeviceTabTooltip surface={surface} environmentId={environmentId} title={title} />
             ) : sideChatTitle === null ? (
               title
             ) : (
@@ -1249,6 +1323,17 @@ function RightPanelTab(
   );
   return (
     <div
+      data-operator-activity={
+        subagentThreadId ? "subagent" : operatorActivityBySurface[surface.kind]
+      }
+      data-operator-thread-id={subagentThreadId}
+      data-operator-number={
+        surface.kind === "pull-request"
+          ? surface.number
+          : surface.kind === "issue" && /^[1-9]\d*$/.test(surface.key)
+            ? surface.key
+            : undefined
+      }
       data-active-tab={props.active}
       data-selected-tab={props.selected || undefined}
       onClick={(event) => {
@@ -1262,7 +1347,9 @@ function RightPanelTab(
       ref={setNodeRef}
       style={{ transform: translation, transition }}
       className={cn(
-        "cursor-pointer group/tab relative isolate flex h-6 max-w-36 shrink-0 items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs",
+        "cursor-pointer group/tab relative isolate flex h-6 shrink-0 items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs",
+        // A tab that also names its project needs room for both names.
+        projectName === null ? "max-w-36" : "max-w-56",
         props.ownsDesktopTitleBar && "[-webkit-app-region:no-drag]",
         props.active
           ? "bg-accent text-foreground"
@@ -1285,6 +1372,7 @@ function RightPanelTab(
 export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const gt = useGT();
   const messages = useMessages();
+  const pluginPanels = useWorkspacePanelActions(props.pluginThreadRef);
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
   const browserProfiles = useBrowserDefaults().profiles;
@@ -1418,6 +1506,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       disabledReason: messages(SURFACE_DISABLED_REASONS.device),
       onClick: props.onAddDevice,
     },
+    ...(props.onAddPluginPreviews
+      ? [
+          {
+            label: msg("Preview sessions"),
+            icon: Monitor,
+            shortcut: "V",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddPluginPreviews,
+          },
+        ]
+      : []),
     ...(props.onAddSubagents
       ? [
           {
@@ -1444,7 +1544,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         ]
       : []),
   ] as const;
-  const canAddSurface = addSurfaceActions.some((action) => action.available);
+  const canAddSurface =
+    pluginPanels.length > 0 || addSurfaceActions.some((action) => action.available);
 
   if ((props.open === false || !canAddSurface) && addSurfaceMenuOpen) setAddSurfaceMenuOpen(false);
 
@@ -1715,6 +1816,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                 props.previewSessions,
                 props.terminalLabelsById,
                 messages,
+                pluginPanels,
               ),
             }}`
           : gt`Workspace panel`
@@ -1746,6 +1848,10 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
           props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
+        data-operator-owner-thread-key={
+          props.operatorOwnerProjectId ? props.selectionScope : undefined
+        }
+        data-operator-owner-project-id={props.operatorOwnerProjectId}
         data-right-panel-tabbar
       >
         <div ref={attachTabStrip} className="flex h-full min-w-0 flex-1 items-center gap-1">
@@ -1794,6 +1900,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         props.previewSessions,
                         props.terminalLabelsById,
                         messages,
+                        pluginPanels,
                       )}
                       audio={tabAudioState(
                         previewTabId ? (props.desktopByTabId[previewTabId] ?? null) : null,
@@ -1805,6 +1912,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       previewCapturedUrl={favicon.capturedUrl}
                       theme={resolvedTheme}
                       environmentId={props.environmentId}
+                      ownerProjectId={props.operatorOwnerProjectId}
                       pullRequestStatusSeed={props.pullRequestStatusSeeds?.[surface.id]}
                       subagentsStatus={props.subagentsStatus}
                       renaming={renamingDevice === surface.id}
@@ -1909,6 +2017,14 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         </SurfaceMenuItem>
                       );
                     })}
+                    {pluginPanels.map((panel) => (
+                      <MenuItem key={panel.id} onClick={panel.onOpen}>
+                        <Puzzle />
+                        <span className="min-w-0 truncate" dir={textDirection(panel.title)}>
+                          {panel.title}
+                        </span>
+                      </MenuItem>
+                    ))}
                   </MenuPopup>
                 </Menu>
               ) : null}
@@ -1974,9 +2090,17 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           />
         ) : null}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col" data-right-panel-surface-content>
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        data-right-panel-surface-content
+        data-operator-owner-thread-key={
+          props.operatorOwnerProjectId ? props.selectionScope : undefined
+        }
+        data-operator-owner-project-id={props.operatorOwnerProjectId}
+      >
         {props.activeSurfaceId === null ? (
           <RightPanelEmptyState
+            pluginPanels={pluginPanels}
             open={props.open ?? true}
             onAddBrowser={props.onAddBrowser}
             onAddBrowserInProfile={props.onAddBrowserInProfile}
@@ -1987,6 +2111,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddPullRequest={props.onAddPullRequest}
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
+            onAddPluginPreviews={props.onAddPluginPreviews}
             onAddSubagents={props.onAddSubagents}
             onAddSideChat={props.onAddSideChat}
             browserAvailable={props.browserAvailable}

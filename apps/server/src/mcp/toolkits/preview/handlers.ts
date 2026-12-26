@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import {
@@ -10,6 +11,7 @@ import {
   PreviewAutomationRecordingArtifact,
   PreviewAutomationActInputs,
   OrchestratorMcpFailure,
+  BrowserCredentialError,
   type ToolActivityIcon,
   type ThreadId,
   type PreviewAutomationOperation,
@@ -22,6 +24,7 @@ import {
   type PreviewAutomationStatus,
   type PreviewTabId,
 } from "@t3tools/contracts";
+import type { ToolActivityTarget } from "@t3tools/shared/toolOutput";
 
 import {
   parseAttachmentUuid,
@@ -34,6 +37,9 @@ import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as BrowserCredentialTargets from "../../../preview/BrowserCredentialTargets.ts";
+import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
 
 /** Whether a preview the agent
@@ -56,7 +62,11 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   timeoutMs?: number,
   tabId?: PreviewTabId,
 ): Effect.fn.Return<
-  { result: A; toolIcon?: ToolActivityIcon },
+  {
+    result: A;
+    toolIcon?: ToolActivityIcon;
+    activityTargets?: ReadonlyArray<Extract<ToolActivityTarget, { kind: "preview" }>>;
+  },
   import("@t3tools/contracts").PreviewAutomationError,
   McpInvocationContext.McpInvocationContext | PreviewAutomationBroker.PreviewAutomationBroker
 > {
@@ -73,11 +83,20 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
     ...(tabId === undefined ? {} : { tabId }),
   });
-  if (["status", "open", "navigate", "snapshot"].includes(operation)) return { result };
-  const statusTabId =
-    (operation !== "evaluate" && typeof result === "object" && result !== null
-      ? (result as { tabId?: PreviewTabId }).tabId
-      : undefined) ?? targetTabId;
+  // The broker's request target survives operations with no tab in their result. Evaluated page
+  // values are untrusted data, so their fields can never supply this presentation identity.
+  const returnedTabId =
+    operation !== "evaluate" && typeof result === "object" && result !== null
+      ? (result as { tabId?: PreviewTabId | null }).tabId
+      : undefined;
+  const resolvedTabId = returnedTabId === null ? undefined : (returnedTabId ?? targetTabId);
+  const presentation =
+    typeof resolvedTabId === "string"
+      ? { activityTargets: [{ kind: "preview" as const, tabId: resolvedTabId }] }
+      : {};
+  if (["status", "open", "navigate", "snapshot"].includes(operation)) {
+    return { result, ...presentation };
+  }
   const page = yield* broker
     .invoke<PreviewAutomationStatus>({
       scope,
@@ -85,11 +104,12 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
       input: {},
       timeoutMs: 500,
       updateCurrentTab: false,
-      ...(statusTabId === undefined ? {} : { tabId: statusTabId }),
+      ...(resolvedTabId === undefined ? {} : { tabId: resolvedTabId }),
     })
     .pipe(Effect.orElseSucceed(() => null));
   return {
     result,
+    ...presentation,
     ...(page?.url && /^https?:\/\//i.test(page.url) && page.url.length <= 4096
       ? { toolIcon: { _tag: "website" as const, pageUrl: page.url } }
       : {}),
@@ -106,9 +126,10 @@ const invokeTargeted = <A extends object>(
 ) => {
   const { tabId, ...operationInput } = input;
   return invoke<A>(operation, operationInput, timeoutMs, tabId).pipe(
-    Effect.map(({ result, toolIcon }) => ({
+    Effect.map(({ result, toolIcon, activityTargets }) => ({
       ...result,
       ...(toolIcon ? { toolIcon } : {}),
+      ...(activityTargets ? { activityTargets } : {}),
     })),
   );
 };
@@ -190,6 +211,80 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
 });
 
 const handlers = {
+  preview_prepare_credential: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+      const targets = yield* Effect.serviceOption(
+        BrowserCredentialTargets.BrowserCredentialTargets,
+      );
+      if (Option.isNone(targets))
+        return yield* new BrowserCredentialError({ reason: "unsupported" });
+      return yield* targets.value.prepare(scope, input);
+    }),
+  ),
+  preview_fill_credential: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+      const targets = yield* Effect.serviceOption(
+        BrowserCredentialTargets.BrowserCredentialTargets,
+      );
+      const secrets = yield* Effect.serviceOption(SecretRequests.SecretRequests);
+      if (Option.isNone(targets) || Option.isNone(secrets))
+        return yield* new BrowserCredentialError({ reason: "unsupported" });
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const records = yield* threads
+        .getThreadRecords(scope.thread.threadId, ["runs"], {
+          runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+        })
+        .pipe(
+          Effect.tapError((error) =>
+            Effect.logDebug("Credential run lookup failed", {
+              errorType: error instanceof Error ? error.name : typeof error,
+            }),
+          ),
+          Effect.mapError(() => new BrowserCredentialError({ reason: "active_run_required" })),
+        );
+      const run = ThreadManagementService.latestActiveRun(records);
+      if (
+        run === undefined ||
+        run.rootNodeId === null ||
+        run.providerInstanceId !== scope.thread.providerInstanceId
+      )
+        return yield* new BrowserCredentialError({ reason: "active_run_required" });
+      return yield* targets.value.fill(scope, input, (binding, sink, outcome) =>
+        secrets.value
+          .withConsumed(
+            [
+              {
+                ref: input.secretRef,
+                projectId: records.thread.projectId,
+                caller: scope.thread,
+                destination: { kind: "browser-field", binding },
+                outcome,
+              },
+            ],
+            (values, validate) =>
+              sink(
+                values[0]!,
+                validate.pipe(
+                  Effect.tapError((error) =>
+                    Effect.logDebug("Browser credential approval ended", { reason: error.reason }),
+                  ),
+                  Effect.mapError(() => new BrowserCredentialError({ reason: "unavailable" })),
+                ),
+              ),
+          )
+          .pipe(
+            Effect.tapError((error) =>
+              Effect.logDebug("Browser credential fill was refused", {
+                errorType: error instanceof Error ? error.name : typeof error,
+              }),
+            ),
+            Effect.mapError(() => new BrowserCredentialError({ reason: "unavailable" })),
+          ),
+      );
+    }),
+  ),
   preview_dialog: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("dialog", input),
   ),
@@ -260,9 +355,10 @@ const handlers = {
   ),
   preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
     invoke<unknown>("evaluate", input, undefined, tabId).pipe(
-      Effect.map(({ result, toolIcon }) => ({
+      Effect.map(({ result, toolIcon, activityTargets }) => ({
         value: result ?? null,
         ...(toolIcon ? { toolIcon } : {}),
+        ...(activityTargets ? { activityTargets } : {}),
       })),
     ),
   ),
@@ -285,7 +381,11 @@ const handlers = {
         tabId,
       );
       const artifact = yield* claimPreviewRecording(scope.thread.threadId, response.result);
-      return { ...artifact, ...(response.toolIcon ? { toolIcon: response.toolIcon } : {}) };
+      return {
+        ...artifact,
+        ...(response.toolIcon ? { toolIcon: response.toolIcon } : {}),
+        ...(response.activityTargets ? { activityTargets: response.activityTargets } : {}),
+      };
     }),
   ),
 } satisfies McpToolAccess.Handlers<typeof PreviewToolkit.tools>;

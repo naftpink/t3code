@@ -1,3 +1,4 @@
+import type { RestorableHeldMessage } from "@t3tools/client-runtime/thread-policy-approval";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
@@ -344,6 +345,7 @@ interface MessagesTimelineProps {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
   }) => Promise<void>;
+  onRestoreHeldMessage?: (message: RestorableHeldMessage) => Promise<string | null>;
   supportsConversationRollback: boolean;
   threadStartCheckpointAvailable?: boolean;
   availableRevertTurnCounts?: ReadonlyMap<RunId | null, number> | undefined;
@@ -467,6 +469,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   parentThreadLink = null,
   workflowOpening = null,
   onForkFromRun,
+  onRestoreHeldMessage,
   supportsConversationRollback,
   threadStartCheckpointAvailable = false,
   availableRevertTurnCounts,
@@ -860,12 +863,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
           },
         };
   const matchedApprovalRequestIds = new Set<string>();
+  const pendingApprovalRowKeys = new Set<string>();
   for (const row of pendingApprovalRequestIds.size > 0 ? rows : []) {
     const entries =
       row.kind === "work" ? row.groupedEntries : row.kind === "work-live" ? [row.entry] : [];
     for (const entry of entries) {
       const item = entry.projectedItem?.item;
-      if (item?.type === "approval_request") matchedApprovalRequestIds.add(item.requestId);
+      if (item?.type === "approval_request" && pendingApprovalRequestIds.has(item.requestId)) {
+        matchedApprovalRequestIds.add(item.requestId);
+        pendingApprovalRowKeys.add(row.id);
+      }
     }
   }
   const unmatchedPendingApprovals = pendingApprovals.filter(
@@ -1017,6 +1024,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? [lastMessageRow.id]
       : []),
     ...(citationAlwaysRender?.keys ?? []),
+    ...pendingApprovalRowKeys,
     ...(fullscreenAppRowId === null ? [] : [fullscreenAppRowId]),
     ...new Set(
       [...playingAudioRows].filter(([audio]) => audio.isConnected).map(([, rowId]) => rowId),
@@ -1539,6 +1547,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     turnItemSource,
     workflowOpening,
     onForkFromRun,
+    onRestoreHeldMessage,
     onToggleTurnFold,
     onToggleAttemptFold,
     onToggleWorkGroup,
@@ -1913,6 +1922,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
             ref={attachTimelineViewportElement}
             className="relative h-full min-h-0"
             data-assistant-citation-viewport="true"
+            data-operator-activity="history"
             data-timeline-loading={loading ? "true" : undefined}
             // Scopes the find ::highlight rules in index.css to a timeline that is searching.
             data-thread-find-highlights={findActive ? "" : undefined}

@@ -25,6 +25,8 @@ import { resolveOpenCodeDataDirs } from "@t3tools/provider-opencode/server/usage
 
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { ProviderDriverCatalog } from "../../provider/ProviderDriverCatalog.ts";
+import { providerHistoryProfiles } from "../providerHistoryProfiles.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { makeLocalHistory, type OwnedNativeIds } from "./LocalHistory.ts";
@@ -103,6 +105,7 @@ function alternateNativeReader(
 
 const make = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+  const { preparedInputs } = yield* ProviderDriverCatalog;
   const settings = yield* ServerSettings.ServerSettingsService;
   const config = yield* ServerConfig.ServerConfig;
   const crypto = yield* Digest.Digest;
@@ -110,10 +113,6 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const local = yield* makeLocalHistory;
   const projection = yield* ProjectionStore.ProjectionStoreV2;
-  const ownedNativeIds: OwnedNativeIds = (nativeIds) =>
-    projection
-      .findOwnedNativeThreadIds(nativeIds)
-      .pipe(Effect.mapError((cause) => new ExternalHistoryError({ reason: "unavailable", cause })));
   const home = yield* HostProcess.HomeDirectory;
   const environment = yield* HostProcess.Environment;
   const catalogLock = yield* Semaphore.make(1);
@@ -194,7 +193,12 @@ const make = Effect.gen(function* () {
           },
         });
     }
-    const nextFingerprint = encodeFingerprint([value.externalHistory, value.providerInstances]);
+    const accounts = providerHistoryProfiles(value.providerInstances, preparedInputs);
+    const nextFingerprint = encodeFingerprint([
+      value.externalHistory,
+      value.providerInstances,
+      accounts.map(({ instanceId, fingerprint }) => [instanceId, fingerprint]),
+    ]);
     if (refresh || fingerprint !== nextFingerprint) {
       const next = new Map<string, Source>();
       const excluded = yield* excludedRoots;
@@ -206,7 +210,7 @@ const make = Effect.gen(function* () {
             config: undefined,
             environment: undefined,
           },
-          ...Object.values(value.providerInstances).filter((profile) => profile.driver === driver),
+          ...accounts.flatMap(({ config }) => (config.driver === driver ? [config] : [])),
         ];
         for (const profile of profiles) {
           const env = yield* mergeProviderInstanceEnvironment(
@@ -438,10 +442,18 @@ const make = Effect.gen(function* () {
         (input.includeArchived && !source.info.capabilities.archived))
     )
       return yield* new ExternalHistoryError({ reason: "unsupported" });
-    if (source._tag === "local")
-      return yield* input.operation === "search"
-        ? local.search(source.store, input, ownedNativeIds)
-        : local.read(source.store, input);
+    if (source._tag === "local") {
+      if (input.operation === "read") return yield* local.read(source.store, input);
+      const driver = source.info.provider;
+      if (driver === undefined) return yield* new ExternalHistoryError({ reason: "unavailable" });
+      const ownedNativeIds: OwnedNativeIds = (nativeIds) =>
+        projection
+          .findOwnedNativeThreadIds(driver, nativeIds)
+          .pipe(
+            Effect.mapError((cause) => new ExternalHistoryError({ reason: "unavailable", cause })),
+          );
+      return yield* local.search(source.store, input, ownedNativeIds);
+    }
     if (input.operation === "search") return yield* nativeSearch(source, input);
     const result = yield* source.native
       .readSource({

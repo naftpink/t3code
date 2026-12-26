@@ -1,10 +1,12 @@
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import * as Struct from "effect/Struct";
+import { describe, expect, it } from "@rstest/core";
 
 import { EnvironmentId, ProjectId } from "./baseSchemas.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
+import { ServerFeaturePlugin } from "./plugins.ts";
 import type { ProviderOptionDescriptor } from "./model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import {
@@ -37,6 +39,12 @@ import {
 import { type UsageLimitSourceSnapshot, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 
+const featurePluginJson = Schema.toCodecJson(ServerFeaturePlugin);
+const encodeFeaturePlugin = Schema.encodeSync(featurePluginJson);
+const decodeFeaturePlugin = Schema.decodeUnknownSync(featurePluginJson);
+const decodeLegacyFeaturePlugin = Schema.decodeSync(
+  Schema.toCodecJson(ServerFeaturePlugin.mapFields(Struct.omit(["navigationPageSearchTerms"]))),
+);
 const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
 const decodeServerProviders = Schema.decodeUnknownSync(ServerProviders);
 const decodeUsageLimitSourceSnapshots = Schema.decodeSync(UsageLimitSourceSnapshots);
@@ -901,36 +909,112 @@ describe("sparse ServerSettings wire encoding", () => {
     expect(compact).not.toHaveProperty("sparseSettings");
   });
 
-  it("rejects compactSnapshot payloads that omit both settings and sparseSettings", () => {
-    const baseCompactConfig = {
-      environment: {
-        environmentId: EnvironmentId.make("env-1"),
-        label: "Env",
-        platform: { os: "linux" as const, arch: "x64" as const },
-        serverVersion: "1.0.0",
-        capabilities: { repositoryIdentity: true },
-      },
-      auth: {
-        policy: "loopback-browser" as const,
-        bootstrapMethods: [] as const,
-        sessionMethods: ["browser-session-cookie" as const],
-        sessionCookieName: "t3_session",
-      },
-      cwd: "/tmp",
-      keybindingsConfigPath: "/tmp/keybindings.json",
-      keybindings: [] as const,
-      issues: [] as const,
-      providers: [] as const,
-      availableEditors: [] as const,
-      observability: {
-        logsDirectoryPath: "/tmp/logs",
-        localTracingEnabled: false,
-        otlpTracesEnabled: false,
-        otlpMetricsEnabled: false,
-        otlpLogsEnabled: false,
-      },
-    };
+  const baseCompactConfig = {
+    environment: {
+      environmentId: EnvironmentId.make("env-1"),
+      label: "Env",
+      platform: { os: "linux" as const, arch: "x64" as const },
+      serverVersion: "1.0.0",
+      capabilities: { repositoryIdentity: true },
+    },
+    auth: {
+      policy: "loopback-browser" as const,
+      bootstrapMethods: [] as const,
+      sessionMethods: ["browser-session-cookie" as const],
+      sessionCookieName: "t3_session",
+    },
+    cwd: "/tmp",
+    keybindingsConfigPath: "/tmp/keybindings.json",
+    keybindings: [] as const,
+    issues: [] as const,
+    providers: [] as const,
+    availableEditors: [] as const,
+    observability: {
+      logsDirectoryPath: "/tmp/logs",
+      localTracingEnabled: false,
+      otlpTracesEnabled: false,
+      otlpMetricsEnabled: false,
+      otlpLogsEnabled: false,
+    },
+  };
 
+  it("ignores unknown feature operations without dropping compatible plugins", () => {
+    const known = {
+      pluginId: "example/context",
+      releaseId: "v1",
+      hostApiVersion: "1",
+      available: true,
+      generation: "active",
+      operations: [
+        { localId: "context", version: "1", scope: "thread", access: "read" },
+        { localId: "survey", version: "1", scope: "project", access: "read" },
+      ],
+    };
+    const future = {
+      ...known,
+      pluginId: "example/future",
+      operations: [{ localId: "context", version: "2", scope: "environment", access: "read" }],
+    };
+    for (const type of ["snapshot", "compactSnapshot"] as const) {
+      const event = decodeServerConfigStreamEvent({
+        version: 1,
+        type,
+        config: {
+          ...baseCompactConfig,
+          settings: encodeServerSettingsJson(DEFAULT_SERVER_SETTINGS),
+          featurePlugins: [known, future],
+        },
+      });
+      if (event.type !== type) throw new Error("Missing snapshot.");
+      expect(event.config.featurePlugins).toEqual([known]);
+    }
+  });
+
+  it("keeps keyword catalogs readable by older clients and rejects malformed terms", () => {
+    const plugin = {
+      pluginId: "example/context",
+      releaseId: "v1",
+      hostApiVersion: "1",
+      available: true,
+      generation: "active",
+      operations: [],
+    };
+    const page = "example/context/guide";
+    const withTerms = { ...plugin, navigationPageSearchTerms: { [page]: ["tutorial"] } };
+    const wire = encodeFeaturePlugin(withTerms);
+    expect(decodeLegacyFeaturePlugin(wire)).toEqual(plugin);
+    expect(decodeFeaturePlugin(plugin)).toEqual(plugin);
+    expect(decodeFeaturePlugin(wire)).toEqual(withTerms);
+    for (const invalid of [
+      { "not-a-page": ["tutorial"] },
+      { [page + "x".repeat(257)]: ["tutorial"] },
+      Object.fromEntries(Array.from({ length: 65 }, (_, i) => [page + i, ["tutorial"]])),
+    ]) {
+      expect(() =>
+        decodeFeaturePlugin({
+          ...plugin,
+          navigationPageSearchTerms: invalid,
+        }),
+      ).toThrow();
+    }
+    for (const terms of [
+      [],
+      [""],
+      [" untrimmed"],
+      [123],
+      ["x".repeat(101)],
+      Array.from({ length: 25 }, () => "x"),
+    ]) {
+      expect(() =>
+        decodeFeaturePlugin({
+          ...plugin,
+          navigationPageSearchTerms: { [page]: terms },
+        }),
+      ).toThrow();
+    }
+  });
+
+  it("rejects compactSnapshot payloads that omit both settings and sparseSettings", () => {
     expect(() =>
       decodeServerConfigStreamEvent({
         version: 1,

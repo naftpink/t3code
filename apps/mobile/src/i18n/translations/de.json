@@ -2580,6 +2580,8 @@
     " anzeigen, aber ihre Einstellungen nicht ändern."
   ],
   "192c9355c404e1c1": "Konfiguriere einen Anbieter mit In-App-Anmeldung in den Einstellungen im Web oder auf dem Desktop.",
+  "939fb3a63e144fe3": "Direkt",
+  "68f1c6fce251985a": "Verbindung",
   "2c11d08fee52b9e3": "Der Anmeldestatus konnte nicht gelesen werden.",
   "caa7d94f4b91f896": "Anbieter-Anmeldung konnte nicht aktualisiert werden.",
   "87db335d17f1a59a": "Anmeldemethoden werden ermittelt…",
@@ -2792,6 +2794,7 @@
   "2766377be360c044": "Einstellungen konnten nicht gespeichert werden",
   "1a4a8e845b1c3a17": "Wähle ein Projekt mit einem Checkout in einer verbundenen Umgebung.",
   "fcfd9931dae568c4": "Verbinde eine Umgebung, um ihre Einstellungen zu ändern.",
+  "bd08a6cf3676f163": "Standard-Thread-Typ",
   "7baeba88b961ec4c": "Umgebungsweite Einstellung. Wähle „Alle Projekte“, um sie zu ändern.",
   "5f4e3704eb9ccb53": [
     "Diese Verbindung kann die Einstellungen von ",
@@ -3469,6 +3472,7 @@
   "d541200967925ba0": "Nicht gestartet",
   "9ce481a7fc9fd402": "Weitere Shell für diesen Thread starten",
   "22aa380db6f12f31": "Sicher speichern",
+  "985c46316bd863b9": "Ausfüllen genehmigen",
   "3dc0cbed875782b8": "Wert",
   "334d39ccc4da3883": "Werte sicher eingeben",
   "60bdf5a1798475b3": "Sicher eingeben",
@@ -3663,10 +3667,12 @@
   "509a461bc24d0107": "Anhänge",
   "7ac271fd763812bc": "Eingereihte Nachricht",
   "202218c66cf95127": "Von T3 Code gesendet",
+  "c7bdacf87cd50321": "Wartet auf den Start seiner Anfrage",
   "79dc8f0e03d92a29": "Wird bearbeitet",
   "a4a5a4c55a65e00d": ["Aktionen für eingereihte Nachricht ", ["number"]],
   "30acc752519ca54c": "Jetzt senden",
   "d6b87a22ba495d54": "Bearbeiten",
+  "468b5a742d557f4e": "Anfrage öffnen",
   "7e1dfa006cfc266b": "Entfernen",
   "9ebb6f7648b9bd30": "Eingereiht",
   "a796b45c2e893fdf": [
@@ -3785,6 +3791,19 @@
     ["usage"],
     ", während dieser Rechner überlastet ist. Ihn zu stoppen hilft den übrigen."
   ],
+  "46012aa515c65329": "Die Nachricht ist wieder im Eingabefeld.",
+  "fae87e8256f924cf": "Die Nachricht konnte nicht zurückgelegt werden.",
+  "8926cd2b89fd6a50": "Status prüfen",
+  "33747ce479f9f30c": "Antwort erneut senden",
+  "b3b64259d6648e1d": "Ablehnen",
+  "c5dfd9f801d36d0f": "Die Nachricht konnte nicht geladen werden.",
+  "ae0e864ae660cfc2": "Ins Eingabefeld zurücklegen",
+  "9100a11cdb76a1c1": "Die Änderung der Richtlinie wurde abgelehnt.",
+  "88c02644ff20fa45": "Die Richtlinie für diesen Thread ist nicht verfügbar. Du kannst erst Nachrichten senden, wenn eine Richtlinie für diesen Thread geladen werden kann. Stelle die integrierte Chat-Richtlinie wieder her, um fortzufahren.",
+  "955f4d2c69285351": "Bestätigung für das Zurücksetzen der Richtlinie steht aus",
+  "65ba74bfdd717d81": "Nach dem Zurücksetzen können Nachrichten, die auf Genehmigung warten, nicht mehr genehmigt werden. Du kannst sie aber wieder ins Eingabefeld übernehmen.",
+  "e833de60096162c8": "Chat-Richtlinie wiederherstellen",
+  "d26f26807ad6c638": "Erneut versuchen, die Richtlinie zurückzusetzen",
   "3d6039f3e56f6448": "Warte auf Status des Hosts",
   "3b9a568cd929340c": [
     [
@@ -4001,6 +4020,7 @@
   "e83195b8efce45d6": "Der Nebenchat ist nicht mehr verfügbar.",
   "9f2c6d51d49ab51c": "Der Berechtigungsmodus des Nebenchats konnte nicht festgelegt werden.",
   "ca4a81232e0343af": "Die Nachricht des Nebenchats konnte nicht gesendet werden.",
+  "b92250a512ed4ca2": "Schaffe im Eingabefeld Platz für die Anhänge dieser Nachricht und versuche es dann erneut.",
   "f79e35cb72c72980": "Einreihen",
   "106be1e8dc6f2be8": "Umlenken",
   "c09ec4b564598a2f": "Neu starten",
@@ -4949,14 +4969,57 @@
     ["number"],
     " braucht einen Pfad unter body, headers oder query und einen Wert."
   ],
+  "87d318b2e20006b7": "Geht an die Website",
   "56bee13ecd65205d": "Sicher gespeichert, dem Agenten nie angezeigt",
   "ae5217891f33d8de": "24 Std. Agentenzugriff",
   "e2e8254c030c566c": "Vor Agent verborgen",
+  "49b211568dc2cce6": "Füllt dieses Feld einmal aus und sendet das Formular nicht ab. Danach können die Website und der Agent den Wert lesen.",
   "8e204ff0a93b163a": "Nicht im Chat, sondern in einer privaten Datei, die die Befehle dieses Agenten 24 Stunden lang lesen können",
   "a378af4be3c2c500": "Nicht im Chat, sondern in privaten Dateien, die die Befehle dieses Agenten 24 Stunden lang lesen können",
+  "72c6b7436463f88a": "Website",
+  "c5b4a12203e1c253": "Feld",
   "a5d0450a81e31cfa": "Geheimnis einfügen",
   "5b9acf8a434c232e": "Sicher gespeichert und privat gehalten",
+  "a731337cdb37db50": "Für einmaliges Ausfüllen im Browser genehmigt",
+  "00a4005ffdca4a10": "Vom Agenten verwendet",
+  "529c1788b5185f6f": "Abgelaufen. Bitte erneut anfragen",
+  "5481e7b1e73f1dc7": "Die Zeit für dieses Ausfüllen im Browser ist abgelaufen. Der Agent kann erneut fragen",
+  "a21e711d7c0fed69": "Widerrufen. Bitte erneut anfragen",
+  "d8b429358eefa095": "Die Seite oder die Anfrage hat sich geändert. Der Agent kann erneut fragen",
   "383ec0d25615ca90": ["Verwende eine 1Password-Referenz wie ", ["example"], "."],
+  "5fb4815acc6947ae": "Konto",
+  "8da03f673567b074": [
+    "Das Konto-Kürzel, die Anmeldeadresse ohne ",
+    ["scheme"],
+    " oder die ID, die ",
+    ["command"],
+    " anzeigt."
+  ],
+  "5f6aaaac8ca19fe2": "Gib eine gültige Geheimnisreferenz ein.",
+  "0bad5203c9c01952": [["machine"], " konnte die Einstellungen nicht lesen"],
+  "4b2d18a03a38f7fd": [["machine"], " verwendet Standardeinstellungen"],
+  "6f0730c4161a1a4f": [
+    "T3 Code konnte ",
+    ["file"],
+    " nicht lesen. Prüfe auf ",
+    ["machine"],
+    ", ob sich die Datei öffnen lässt. Bis dahin kannst du keine Einstellungen speichern. T3 Code hat die Datei nicht geändert."
+  ],
+  "a18348be4ab2c6de": [
+    ["file"],
+    " wurde abgelehnt, weil die Datei kein gültiges JSON-Objekt ist. Korrigiere die Datei auf ",
+    ["machine"],
+    ". Bis dahin kannst du keine Einstellungen speichern. T3 Code hat die Datei nicht geändert."
+  ],
+  "494a6e7240dd6602": [
+    ["file"],
+    " wurde abgelehnt, weil ",
+    ["setting"],
+    " ungültig ist. Korrigiere diese Einstellung auf ",
+    ["machine"],
+    ". Bis dahin kannst du keine Einstellungen speichern. T3 Code hat die Datei nicht geändert."
+  ],
+  "a8e62e8f4041ba11": "Die Seite hat sich geändert oder die Zeit ist abgelaufen, daher wurde nichts ausgefüllt. Der Agent kann erneut fragen.",
   "6e0ac92f285866e9": ["Auf diesem Server nicht verfügbar: ", ["hint"]],
   "a033a865a7861bfe": ["Authentifiziert als ", ["account"], " · ", ["detail"]],
   "c0012a8eed24d513": ["Authentifiziert als ", ["account"]],
@@ -7441,12 +7504,69 @@
   "52e0f2acd8eefc92": "Angehängtes Bild",
   "a9406cb603a18154": "Angehängte Bilder",
   "d18a37db2d462005": ["Datei: ", ["name"]],
+  "7e964d0182e4a227": "Verbinde eine Umgebung, um ihre Plugins zu sehen.",
+  "2c67898d16ecc40a": [
+    "Diese Einstellungen begrenzen Plugins auf ",
+    ["environments"],
+    " nicht. Aktualisiere T3 Code dort, um sie zu verwenden."
+  ],
+  "b1ed4d4af0ef8fc9": "Kein Plugin in deinen verbundenen Umgebungen ruft im Hintergrund ein Modell auf.",
+  "178859c4efb64c1b": "Durch den Schalter oben pausiert.",
+  "fcf3cfbe481eecd2": ["Pausiert auf ", ["environments"], "."],
+  "ea2b33276d923e40": [
+    ["calls"],
+    " von ",
+    ["limit"],
+    " Aufrufen heute. Angehalten bis Mitternacht."
+  ],
+  "4f2e365adce4d421": [
+    ["calls"],
+    " von ",
+    ["limit"],
+    " Aufrufen heute, ",
+    ["tokens"],
+    " Tokens. Angehalten bis Mitternacht."
+  ],
+  "3df8676828a75095": [["calls"], " von ", ["limit"], " Aufrufen heute"],
+  "4e0ca1147e8feddc": [["calls"], " von ", ["limit"], " Aufrufen heute, ", ["tokens"], " Tokens"],
   "9de35f14a75f98a8": "Du hast die Steuerung",
   "643c9b87c32198a6": "Der Agent hat die Steuerung",
   "d7e20b83b8345d80": "Ein anderer Betrachter hat die Steuerung",
   "19dd7c79d1e9f4bd": "Zuschauen",
   "92e9afbfdc86045e": "Der Host dieses Servers blockiert die Sandbox, in der sein Browser läuft. Führe dies einmal auf dem Host aus und versuche es dann erneut:",
   "edb75d060a9d1e01": "Auf dem Host dieses Servers fehlen Bibliotheken, die sein Browser braucht. Führe dies einmal auf dem Host aus und versuche es dann erneut:",
+  "496fc9e4772e4714": "Die Codesuche ist auf diesem Server nicht verfügbar.",
+  "3e1749a1f67076a5": [
+    "Die Codesuche mit ",
+    ["plugin"],
+    " hat zu lange gedauert. Versuche eine engere Suche."
+  ],
+  "5b0c76b51989d46e": [
+    "Die Codesuche mit ",
+    ["plugin"],
+    " hat zu viele Ergebnisse für eine Antwort gefunden. Versuche eine engere Suche."
+  ],
+  "983ddeb944ea0008": [
+    "Für die Codesuche wird ",
+    ["plugin"],
+    " benötigt. Installiere es auf diesem Server, aktiviere dafür im Web oder auf dem Desktop unter Einstellungen → Plugins die Option „Codesuche in Entwürfen und Threads“ und starte den Server dann neu."
+  ],
+  "c07746aecd121e8b": [
+    "Dieser Server soll Code mit ",
+    ["plugin"],
+    " durchsuchen, aber das Plugin läuft nicht. Möglicherweise ist es deaktiviert."
+  ],
+  "c1942b196a7371d2": [
+    "Dieser Server soll Code mit ",
+    ["plugin"],
+    " durchsuchen, aber das Plugin unterstützt keine Codesuche."
+  ],
+  "394cfc05f613bb47": [
+    "Die Codesuche mit ",
+    ["plugin"],
+    " kann diesen Thread nicht lesen. Möglicherweise ist er archiviert."
+  ],
+  "6125e4b7ccabf199": ["Die Codesuche mit ", ["plugin"], " ist fehlgeschlagen."],
   "ced6b5dc74e91b82": "Das Relay hat den Status einer anderen Umgebung zurückgegeben.",
   "283d4534fc9560c4": "Das Relay hat den Status eines anderen Umgebungsendpunkts zurückgegeben.",
   "5363258747067212": "Das Relay hat einen Deskriptor für eine andere Umgebung zurückgegeben.",
@@ -7909,9 +8029,19 @@
   "d4c2ae84e841347e": ["Dadurch werden ", ["count"], " gruppierte Projekteinträge entfernt."],
   "883dcb0264d65bf1": "Diese Threads und alle archivierten Threads werden aus T3 Code gelöscht. Anbietersitzungen bleiben erhalten.",
   "f8991a490732b907": "Alle archivierten Threads werden aus T3 Code gelöscht. Anbietersitzungen bleiben erhalten.",
-  "bebcd316dae945d9": "Dadurch werden nur die Projekteinträge entfernt, nicht die Dateien auf der Festplatte.",
+  "f0f93e6377406b2d": "Von Plugins für dieses Projekt gespeicherte Daten werden ebenfalls gelöscht. Dateien auf der Festplatte bleiben erhalten.",
+  "4fa595c89e45eb46": "Von Plugins für diesen Checkout gespeicherte Daten werden ebenfalls gelöscht. Dateien auf der Festplatte bleiben erhalten.",
   "35dbd4fa0d95b57e": "Andere Einträge in diesem gruppierten Projekt sind nicht betroffen.",
   "0e54bead1984a4c7": "Diese Aktion kann nicht rückgängig gemacht werden.",
+  "59cc440ad0fe73ac": [
+    "Plugins können ",
+    ["path"],
+    " nicht lesen. Die .git-Datei dort verweist auf ein Repository, das diesen Ordner nicht nennt. Wenn du einen Worktree verschoben hast, führe im Ordner ",
+    ["repair"],
+    " aus. Wenn das Git-Verzeichnis an einem anderen Ort liegt, setze ",
+    ["setting"],
+    " auf den Ordner."
+  ],
   "fc2ffe5f298d89fa": "Diese Umgebungssitzung ist nicht mehr gültig (invalid_credential). Lade die Seite neu oder beende T3 Code und öffne es erneut.",
   "f35ed412353e4761": "Die Umgebung hat nicht auf die PR-Anfrage geantwortet.",
   "fbd8f6c6e68baa18": "Die Umgebung wurde entfernt.",
@@ -7974,6 +8104,8 @@
     " erneut zu versuchen."
   ],
   "bea831d808c58a30": "Server-Update fehlgeschlagen:",
+  "4984b069e93dc2f7": "Der Server hat nicht geantwortet und wurde daher nicht neu gestartet.",
+  "c75197998c328a75": "Der Server ist nicht zurückgekehrt. Prüfe T3 Code auf diesem Rechner.",
   "806f44c2bf6a1aa6": "T3 Code-Tools",
   "4794fd5ae2302a97": [["count"], " immer erlaubt"],
   "7d58eea9b7b3617b": "Die Umgebungsdaten konnten nicht synchronisiert werden.",
@@ -8046,6 +8178,31 @@
   "a9085ba0260e7e7b": "Abgeschlossen",
   "8faa4d870b9d92cd": "Unterbrochen",
   "50961c67ff831d25": "Abgebrochen",
+  "e0d88cd2b1394a36": "Nicht mehr verfügbar",
+  "b807e170981d616a": "Öffne den ursprünglichen Thread, um zu antworten.",
+  "48e82534e6f6302b": "Es wurde keine gespeicherte Antwort gefunden. Sende sie erneut oder prüfe den Status noch einmal.",
+  "09dd3187126d4915": "Die Antwort wurde möglicherweise gespeichert. Prüfe ihren Status, bevor du erneut antwortest.",
+  "35d467ce9a3ccdbe": "Antwort wird gespeichert…",
+  "5fa3e146fc9bf087": "Über diese Verbindung lässt sich die Anfrage weder genehmigen noch ablehnen.",
+  "be748ff005091ead": "Die Antwort wurde nicht angenommen. Die Anfrage wurde möglicherweise geändert.",
+  "0a4087a49999bc9d": "Integrierter Chat",
+  "a7cf1b9a8ae7570b": "Startet neue Threads als normale Chats.",
+  "e924b08b4c9577cc": "Standard der Distribution",
+  "245d86d821ce389b": [
+    "Der Standard der Distribution kann hier nicht ausgeführt werden: ",
+    ["environments"],
+    ". Neue Threads, die ihn verwenden, werden dort abgelehnt."
+  ],
+  "f4e0ab0625ab5237": [
+    "Hier ist kein Standard der Distribution deklariert: ",
+    ["environments"],
+    ". Neue Threads, die ihn verwenden, werden dort abgelehnt."
+  ],
+  "c16414475330f80b": [
+    "Es ist nicht bekannt, ob hier ein Standard der Distribution deklariert ist: ",
+    ["environments"],
+    "."
+  ],
   "ca61934875e62c42": "Startet",
   "4124c529476df32b": [["label"], " ", ["elapsed"]],
   "afb937fdab286709": [["label"], " in ", ["elapsed"]],
@@ -10110,6 +10267,8 @@
   "2f7cc468e7ae06d8": [["fileName"], " geändert"],
   "d4471bc42477dbff": "Im Web gesucht",
   "9e804a6f336ca577": "Genehmigung angefordert",
+  "b18e3e588eda37c4": "Genehmigt",
+  "3b920b9d4a91546f": "Abgelaufen",
   "07f0df035a3cea89": "Eingabe angefordert",
   "8ddb4a77c3d05bb4": "Checkpoint erstellt",
   "e2927f34730718d0": "Unterbrechung angefordert",
@@ -10162,6 +10321,8 @@
   "2f203d694df1d443": "Den Server aktualisieren und Umgebungsprozesse steuern.",
   "3784848cc2c6116c": "Vorschauen steuern",
   "51010804cdb18f40": "Browservorschauen öffnen und die Browserautomatisierung des Hosts nutzen.",
+  "a88ededddc0b66f2": "Native Vorschauen steuern",
+  "e6a947490a83a852": "In native App-Fenster klicken, die ein Agent gerade beobachtet hat.",
   "ea63f60d442e9f7b": "Diagnose und Nutzung ansehen",
   "3643c52a8a8c82e8": "Prozessdiagnose, Ressourcenverlauf und Nutzungssummen lesen.",
   "3be8820e21d6191e": "Terminals ansehen",
@@ -10574,6 +10735,9 @@
   "8bac05ba4a2e72e0": ["Der lokale Verbindungskatalog konnte nicht migriert werden: ", ["cause"]],
   "fae7a198c6fa085d": ["Die Identität des Mobilgeräts konnte nicht geladen werden: ", ["cause"]],
   "4a7775ae5fe46d1b": [["feature"], "-Umgebungen sind nur in der Desktop-App verfügbar."],
+  "7d5e182467672d61": "Erweiterungen",
+  "a4dc6bddfaac15ca": "Erweiterung nicht verfügbar",
+  "bc5adc79bb8fc653": "Diese Erweiterung kann auf diesem Gerät nicht ausgeführt werden. Deine gespeicherte Ansicht bleibt erhalten.",
   "8d312dd412580772": "Verbinde dich erneut mit dieser Umgebung und versuche es noch einmal.",
   "5cc512fd5cc02f57": "Die lokale Datei ist nicht verfügbar.",
   "42c2b330d1501e1d": "Der Anhang ist nicht verfügbar.",
@@ -10620,6 +10784,8 @@
   ],
   "691c08f08800a319": "Anbieter nicht erlaubt",
   "7f6dda27bd0ba283": [["message"], " Wähle ein anderes Modell."],
+  "57cd4c3d3a5351c0": "Anbieterverbindung",
+  "1e0d054bedd42ec0": "Wähle eine verfügbare Verbindung oder kehre zu „Direkt“ zurück.",
   "06e3ce911dc8cc02": "Modell für dieses Projekt ausgeschaltet",
   "daa3a3fe99993cdb": "Schalte es im Web oder auf dem Desktop wieder ein oder wähle ein anderes Modell.",
   "95893f3af79e8bf9": [["provider"], "-Modell nicht verfügbar"],
@@ -11074,8 +11240,8 @@
     ", um sie zu speichern."
   ],
   "bec1ad1f8e0c8823": "Deine Bearbeitung ist noch im Eingabefeld.",
-  "6523120a122f473a": "Zu viel Kontext",
   "13e193600720c760": "Nebenchat nicht gestartet",
+  "81a6721028d4c921": "Put /side at the start of a line to ask privately, or remove it to send this to the main thread.",
   "41eefa9664feb838": "Eine Nebenfrage stellen",
   "a2d531704cf91055": ["Gib die Frage nach ", ["command"], " ein und sende sie dann."],
   "52149553c01146a9": ["Starte zuerst einen ", ["provider"], "-Thread"],
@@ -12031,6 +12197,12 @@
   ],
   "97dc8d17b7903d75": "Aktualisieren",
   "29ae57a173db626e": "Noch keine neuere Version verfügbar.",
+  "9deae3f5c9da2159": "Modellnutzung durch Plugins",
+  "9c2d7fd66238aff3": "Plugins rufen von sich aus nur dann Modelle auf, wenn du sie hier einschaltest. Agentenläufe, die sie in Threads starten, werden weder pausiert noch begrenzt oder gezählt.",
+  "c1f16e44f347c24e": "Modellnutzung durch Plugins pausieren",
+  "be39c667fb67ae87": "Stoppt alle eigenen Modellaufrufe von Plugins. Thread-Titel, Commit-Nachrichten und die übrige Textgenerierung von T3 Code laufen weiter.",
+  "53d8068d70f65a9a": "Im Hintergrund ein Modell aufrufen",
+  "cf9c7762c7a980e2": "Tägliches Aufruflimit",
   "4e75e24839ff0af8": [["name"], " aus dem Projekt entfernen"],
   "37e80263a4e725ab": "Entfernen",
   "fb3e47fd490abb12": "Thread-Suche leeren",
@@ -12127,8 +12299,8 @@
   "ae211d5b43d0bd29": "Blendet das Projekt in der Projektauswahl aus. Threads und Dateien bleiben erhalten.",
   "fbc4eeaff3065c7c": "Gefahrenzone",
   "728196a992e71c49": "Dieses Projekt überall entfernen",
-  "d58cd2a76b084587": "Löscht die Checkout-Einträge des ausgewählten Rechners und ihre Threads. Andere Rechner und Dateien auf der Festplatte bleiben unberührt.",
-  "d99a4e78be52f928": [
+  "8e3202fe7fcf0f16": "Löscht die Checkout-Einträge des ausgewählten Rechners, ihre Threads und zugehörige Plugin-Daten. Andere Rechner und Dateien auf der Festplatte bleiben unberührt.",
+  "3d2a662cee63d649": [
     [
       "count",
       "plural",
@@ -12136,17 +12308,17 @@
         "one": [
           "Löscht ",
           ["count"],
-          " Checkout-Eintrag und seine Threads auf jedem Rechner. Dateien auf der Festplatte bleiben unberührt."
+          " Checkout-Eintrag, seine Threads und zugehörige Plugin-Daten auf jedem Rechner. Dateien auf der Festplatte bleiben unberührt."
         ],
         "other": [
           "Löscht alle ",
           ["count"],
-          " Checkout-Einträge und ihre Threads auf jedem Rechner. Dateien auf der Festplatte bleiben unberührt."
+          " Checkout-Einträge, ihre Threads und zugehörige Plugin-Daten auf jedem Rechner. Dateien auf der Festplatte bleiben unberührt."
         ]
       }
     ]
   ],
-  "d179fae673996bf1": "Löscht den Projekteintrag und seine Threads. Dateien auf der Festplatte bleiben unberührt.",
+  "e02c97ba72a92cc5": "Löscht den Projekteintrag, seine Threads und zugehörige Plugin-Daten. Dateien auf der Festplatte bleiben unberührt.",
   "f6847180c0cc3391": ["Checkout ", ["path"], " entfernen"],
   "82c158f932fbb0db": "Wähle mit dem Filter oben ein Projekt, um Name, Checkouts und Entfernen zu verwalten.",
   "fa38c677c3af4f00": "Dieses Projekt hat keinen Checkout in den ausgewählten verbundenen Umgebungen. Ändere den Filter oben.",
@@ -12845,6 +13017,8 @@
   "195408eb265c7db4": "Dateien schließen",
   "895fa5806e9d7771": ["Audio · ", ["size"]],
   "b25c8e5689b78802": "Audio",
+  "c7b7ceb884664b8e": "Diese Nachricht hat einen Anhang, der nicht wiederhergestellt werden kann.",
+  "0b183e0210f2132e": ["Anhang konnte nicht wiederhergestellt werden: ", ["name"]],
   "86fd51626c947328": "Audio pausieren",
   "8f9d7e25b9257659": "Audio erneut versuchen",
   "7304ce075cc49112": "Audio abspielen",
@@ -12855,6 +13029,7 @@
   "5576fbfe6ee82d77": "Threads werden geladen…",
   "234faf7d865dd9e7": "Thread-Nachrichten konnten nicht durchsucht werden",
   "de4527462589ccca": ["Keine Threads in ", ["project"]],
+  "14d32d0496a2f21e": "Die Richtlinie für diesen Thread ist nicht verfügbar. Du kannst erst Nachrichten senden, wenn eine Richtlinie für diesen Thread geladen werden kann. Stelle die integrierte Chat-Richtlinie wieder her, um fortzufahren.",
   "660cc8dae49b790d": "Eingereihte Nachricht konnte nicht gesendet werden",
   "5d10a3131a8d5949": "Automatisierung",
   "4fb2612d7b539d95": "Warteschlange konnte nicht fortgesetzt werden",
@@ -12862,6 +13037,7 @@
   "b5e9dcc6e500bf20": ["Jetzt senden, eingereihte Nachricht ", ["number"]],
   "2ef0a0cae25e2ffd": "Warteschlange pausiert",
   "62180f6d3648fd2f": "Keine wartenden Nachrichten in dieser Warteschlange.",
+  "8bd12751df232018": "Wartet auf den Start seiner Anfrage",
   "d506b798402041ab": "Jetzt senden",
   "93588122692ad0be": "Thread wird geöffnet…",
   "9950fe1527269349": "Umgebung nicht hinzugefügt",
@@ -13342,6 +13518,7 @@
   "af3f008d527296eb": "Spracheingabe stoppen",
   "90a904efa41ed1d8": "Mikrofoneinstellungen öffnen",
   "7b24d6356be51736": "Diktieren starten",
+  "290f5c80b4627e65": "Ein Teil des Kontexts ist nicht verfügbar. Entferne ihn aus dem Entwurf und versuche es erneut.",
   "6cd19936ba9f9f89": "Diktieren wiederholen",
   "136e886dfbe5951a": "Die Sprachaufnahme ist nicht bereit. Versuch es erneut.",
   "8aa3e3ac3bbc5255": "Aktualisiere T3 Code, um in einer Umgebung zu transkribieren.",
@@ -14535,6 +14712,8 @@
   "6d9e35f578d63286": "User",
   "9e7efc7aa9e65225": "Assistant",
   "15166c1be00d83be": "Unavailable",
+  "d8798672f3fb2cf2": ["Adresse ", ["number"], " wird verwendet. Modelle: ", ["count"]],
+  "b413ee25ac506f75": "Die Verbindung konnte nicht gespeichert werden.",
   "19b5de43dfdebc14": "Tool",
   "1c8d815da2ff7a15": ["Summary ", ["id"]],
   "062c8ac9b4b2c90f": [
@@ -14552,39 +14731,34 @@
   "7c82dba452a1d6f1": "Instruction following",
   "bc4190bde6b39405": "Verification",
   "0cd2327b7cf6998a": "Not established",
-  "521c92ef83482a52": "A newer index is being built.",
-  "ab6cc6a1c83887e5": "The last refresh failed, so this index is still answering.",
-  "c13dad6885476eb9": "Indexing",
-  "9f1fab830b8eb777": "Building the first index for this checkout.",
-  "3d5cb9b068122034": "Index failed",
-  "1252cd03e0cf0689": "Building the first index for this checkout failed. The next code query tries again.",
-  "406d82a67b42005b": "This server does not report index freshness.",
-  "89c76f4859fe07a7": ["Index generation ", ["generation"], " matches the checkout."],
+  "c13dad6885476eb9": "Wird indexiert",
+  "406d82a67b42005b": "Dieser Server meldet nicht, wie aktuell der Index ist.",
+  "89c76f4859fe07a7": ["Index-Generation ", ["generation"], " entspricht dem Checkout."],
   "badcd39a1362e33d": [
-    "Index generation ",
+    "Index-Generation ",
     ["generation"],
-    " matches the checkout at ",
+    " entspricht dem Checkout bei ",
     ["commit"],
     "."
   ],
-  "19f5400af7eb10ec": "Partial",
-  "e0a0874f6d657a14": "Some files are not indexed or references are unresolved. Results may be missing.",
-  "71ff7d1b68d17886": ["Stale @", ["commit"]],
-  "7a3ecdbd47bd6023": "Stale",
-  "7f9c748b8a66b0a0": [
+  "19f5400af7eb10ec": "Teilweise",
+  "e0a0874f6d657a14": "Einige Dateien sind nicht indexiert oder Verweise sind unaufgelöst. Ergebnisse können fehlen.",
+  "71ff7d1b68d17886": ["Veraltet @", ["commit"]],
+  "7a3ecdbd47bd6023": "Veraltet",
+  "3648ee7291579e08": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " file has changed since indexing."],
-        "other": [["count"], " files have changed since indexing."]
+        "one": [["count"], " Datei hat sich seit der Indexierung geändert."],
+        "other": [["count"], " Dateien haben sich seit der Indexierung geändert."]
       }
     ],
-    " Code queries refresh the index, and so do agent turns while automatic indexing is on."
+    " Die nächste Codeabfrage aktualisiert den Index."
   ],
-  "85af5a165188d20b": "Another code query is indexing this checkout.",
-  "602895fa8be50fe2": "Not indexed",
-  "d23f60ac53510265": "This checkout has not been indexed yet. The first code query indexes it.",
+  "85af5a165188d20b": "Eine andere Code-Abfrage indexiert diesen Checkout gerade.",
+  "602895fa8be50fe2": "Nicht indexiert",
+  "d23f60ac53510265": "Dieser Checkout wurde noch nicht indexiert. Die erste Code-Abfrage indexiert ihn.",
   "d104c721d225d850": "Optional knowledge recall failed; historical evidence was omitted.",
   "d3669889afb408b6": "Delivery to the provider was not confirmed.",
   "0e275ea7488176f6": "This turn was not sent to the provider.",
@@ -14708,7 +14882,6 @@
       }
     ]
   ],
-  "5e748843b7ef82f7": "CLI proxy",
   "18ade595c88e8fc6": "Conversation summaries",
   "ac5d49f80442fba6": ["Not sent: ", ["reason"]],
   "12e7b54837cb5e5e": "As sent",
@@ -15012,24 +15185,6 @@
   "f93fc8edaa39ffbb": "No visible threads",
   "0433a8cb9c33e32d": "Turn off Hide offline environments in Settings → Labs → Zack settings, or choose another filter.",
   "4eb3f082ddc511a6": "Online environments",
-  "de81b8671a92ef15": [
-    "Addresses are reached from ",
-    ["environment"],
-    ", so localhost means that machine. The key is the proxy's client key."
-  ],
-  "d748a857ce4268a1": "Proxy addresses",
-  "cd5be9b928f4693d": "Client API key",
-  "a28d65f418772dde": "Saved. Enter a new key to replace it",
-  "5abd033862230d33": "Client key saved",
-  "dccb493a06edf821": "No client key set",
-  "c3f7f61a529d13ed": "Add CLI proxy",
-  "6ed6c09310ea5871": "Send Claude and Codex model requests through a proxy you run.",
-  "ef3f21210987bcf0": "Remove CLI proxy",
-  "101db6e8758a3181": "Remove the CLI proxy?",
-  "88bf835c1de10c22": "Instances set to use it cannot run until you turn the switch off for them.",
-  "641a68660236a4ec": "Could not update the CLI proxy switch.",
-  "d2de1ec6c4fa83e1": "Use CLI proxy",
-  "07fb6caa498ef768": "Send this instance's model requests through the CLI proxy.",
   "d0f838463ffc7301": "Could not save model evaluations",
   "3c9a1695e2c451da": "Use text generation model",
   "47d25f7c237b998d": ["Model evaluations · ", ["environment"]],
@@ -15112,7 +15267,7 @@
   "01abb29a31d9a92b": "When a Codex thread's context reaches the limit, continue in a fresh conversation built from summaries and the newest messages. Needs summaries.",
   "60493c31e2a8039c": ["Above ", ["count"], " tokens"],
   "1ffdf863970808a6": "LCM: external history",
-  "badf102c8f664ec5": "Offer Lauren Tan's pstack workflows as skills in every provider. Run $pstack:setup-pstack once to choose models.",
+  "99a992f94b07cabe": "Bietet die Workflows des pstack-Plugins als Skills bei jedem Anbieter an. Installiere pstack im Web oder auf dem Desktop unter Einstellungen → Plugins und wähle dort seine Modelle aus.",
   "bfc709fe24d24e25": "Skills library",
   "ea50d5b1a0a37d61": "Share skills across providers and accounts. Off restores separate skill folders.",
   "c7567355e92abb14": "Refresh skills library",
@@ -15138,12 +15293,6 @@
   ],
   "1fe03c7ca050f4ff": "Hides details",
   "95b49a7fe24ad207": "Shows paths and how to fix it",
-  "42b750b12f771f91": "Automatic code indexing",
-  "08db2758f8ed6149": "Index a project when you add it, and a worktree while an agent works in it. A worktree's index is removed when its thread settles. While this is off, a checkout only indexes when something asks it a code question.",
-  "c179a32c1cebf4e9": ["\"", ["address"], "\" is not an http or https address."],
-  "09a7429306924368": ["Enter at most ", ["count"], " addresses, in order of preference."],
-  "1b0b10bea40388dc": "Enter the client key again. Adding an address removes the saved key.",
-  "255d746146cba863": "cli proxy",
   "e1a5cece23a5a9c8": "hide offline environments",
   "76a31c99fcd34015": "legacy",
   "1c0cb0cb37c85a9b": "plan mode",
@@ -15186,5 +15335,35 @@
   "b43ed152123f19ae": "Switch to plan mode",
   "ecba6274d5774fc3": "Switch to default mode",
   "de4e2650162e7a36": "Signed in on",
-  "2a756276fa9be701": "Eine Anmeldung, ein Kontingent: Diese Instanzen teilen sich dieses Limit."
+  "2a756276fa9be701": "Eine Anmeldung, ein Kontingent: Diese Instanzen teilen sich dieses Limit.",
+  "12a13afce1d1dffe": "Stoppen",
+  "137f33e57951d96e": "Keine Vorschau-Sitzungen in diesem Thread.",
+  "15a6159cfaa28817": "Vorschau kann nicht angezeigt werden",
+  "1e0fe338f70056cc": "Sitzung beendet",
+  "38aed8e11b52c517": "Zugriff auf die Vorschau verweigert",
+  "8e24e6c7d9263a57": "Verbindung zur Vorschau unterbrochen",
+  "932344cf5ade5251": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Vorschau ansehen",
+        "other": [["count"], " Vorschauen ansehen"]
+      }
+    ]
+  ],
+  "a2f37a9a5a32ee82": "Aktuelle Aufnahme",
+  "a6ac50c39421b909": "Vorschau-Sitzungen schließen",
+  "bcb4cd48faa6cf1a": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Eine Vorschau geteilt",
+        "other": [["count"], " Vorschauen geteilt"]
+      }
+    ]
+  ],
+  "d4c04d023c4ba0cf": "Vorschau-Sitzungen",
+  "00ea67059da272e6": "An die Website gesendet, aber möglicherweise nicht übernommen"
 }

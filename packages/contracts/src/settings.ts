@@ -28,7 +28,7 @@ import {
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
-import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
+import { SecretProviderId, SecretProviderSlug, SecretReference } from "./secretReference.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
 import {
   EnvironmentMachineKind,
@@ -44,6 +44,7 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ThreadPolicyDefaultSelection } from "./threadPolicy.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
@@ -783,18 +784,8 @@ export function makeProviderSettingsSchema<const Fields extends Schema.Struct.Fi
   );
 }
 
-const UseCliProxy = Schema.Boolean.pipe(
-  Schema.withDecodingDefault(Effect.succeed(false)),
-  Schema.annotateKey({
-    title: "Use CLI proxy",
-    description:
-      "Send this instance's model requests through the CLI proxy configured on this machine.",
-  }),
-);
-
 export const CodexSettings = makeProviderSettingsSchema(
   {
-    useCliProxy: UseCliProxy,
     setupMode: Schema.optionalKey(Schema.Literals(["managed", "existing"])).pipe(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
@@ -845,7 +836,7 @@ export const CodexSettings = makeProviderSettingsSchema(
     ),
   },
   {
-    order: ["binaryPath", "homePath", "shadowHomePath", "launchArgs", "useCliProxy"],
+    order: ["binaryPath", "homePath", "shadowHomePath", "launchArgs"],
   },
 );
 export type CodexSettings = typeof CodexSettings.Type;
@@ -874,7 +865,6 @@ const InstanceIdleCompaction = Schema.Literals(
 
 export const ClaudeSettings = makeProviderSettingsSchema(
   {
-    useCliProxy: UseCliProxy,
     enabled: Schema.Boolean.pipe(
       Schema.withDecodingDefault(Effect.succeed(true)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
@@ -939,14 +929,7 @@ export const ClaudeSettings = makeProviderSettingsSchema(
     ),
   },
   {
-    order: [
-      "binaryPath",
-      "homePath",
-      "autoCompactWindow",
-      "idleCompaction",
-      "launchArgs",
-      "useCliProxy",
-    ],
+    order: ["binaryPath", "homePath", "autoCompactWindow", "idleCompaction", "launchArgs"],
   },
 );
 export type ClaudeSettings = typeof ClaudeSettings.Type;
@@ -1053,45 +1036,6 @@ export const UsageLimitSourceConfig = Schema.Struct({
 });
 export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;
 
-const CliProxyAddress = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(2048),
-  Schema.makeFilter((value) => {
-    if (!/^https?:\/\/[^/?#@\\\s]+(?:\/v1|\/)?$/i.test(value)) return false;
-    const url = URL.parse(value);
-    return url !== null && !url.username && !url.password;
-  }),
-).pipe(
-  Schema.decodeTo(
-    Schema.String,
-    SchemaTransformation.transform({
-      decode: (value) => new URL(value).origin,
-      encode: (value) => value,
-    }),
-  ),
-);
-
-export const CliProxyConnection = Schema.Struct({
-  addresses: Schema.Array(CliProxyAddress)
-    .check(Schema.isMaxLength(4))
-    .pipe(
-      Schema.withDecodingDefault(Effect.succeed([])),
-      Schema.annotateKey({
-        title: "Proxy addresses",
-        description:
-          "HTTP or HTTPS addresses in order of preference, reached from this machine. Localhost means the machine running T3 Code.",
-      }),
-    ),
-  apiKey: SettingsSecretValue.pipe(
-    Schema.withDecodingDefault(Effect.succeed("")),
-    secretSetting,
-    Schema.annotateKey({
-      title: "Client API key",
-      description: "The CLI proxy's client key, not its management key.",
-    }),
-  ),
-});
-export type CliProxyConnection = typeof CliProxyConnection.Type;
-
 export const TextGeneratorKind = Schema.Literals(["openaiCompatible", "anthropic"]);
 export type TextGeneratorKind = typeof TextGeneratorKind.Type;
 
@@ -1113,9 +1057,15 @@ const TextGeneratorBaseUrl = TrimmedNonEmptyString.check(
   }),
 );
 
+export const TEXT_GENERATOR_FEATURE_INSTRUCTIONS_MAX_LENGTH = 4_096;
+
 /** A model API that only generates text. Its key shares the id namespace with provider instances. */
 export const TextGeneratorConfig = Schema.Struct({
   kind: TextGeneratorKind,
+  /** Sent only with feature generation requests that opt in with `userInstructions: "inherit"`. */
+  featureInstructions: Schema.optionalKey(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(TEXT_GENERATOR_FEATURE_INSTRUCTIONS_MAX_LENGTH)),
+  ),
   label: Schema.optional(TrimmedNonEmptyString),
   baseUrl: TextGeneratorBaseUrl,
   apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")), secretSetting),
@@ -1330,6 +1280,7 @@ export type WorktreeCleanup = typeof WorktreeCleanup.Type;
 export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "worktreeCleanup",
   "defaultModelSelection",
+  "defaultThreadPolicySelection",
   "defaultRuntimeMode",
   "defaultThreadEnvMode",
   "newWorktreesStartFromOrigin",
@@ -1372,6 +1323,8 @@ export type ProjectProviderInstanceOverride = typeof ProjectProviderInstanceOver
 /** Absent keys inherit; null is a value for nullable settings.
  * providerInstances overrides fields per instance; other keys replace the whole setting. */
 export const ProjectSettingsOverrides = Schema.Struct({
+  /** Absent inherits the environment default; null selects built-in chat. */
+  defaultThreadPolicySelection: Schema.optionalKey(ThreadPolicyDefaultSelection),
   worktreeCleanup: Schema.optionalKey(WorktreeCleanup),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
@@ -1432,6 +1385,7 @@ const NULLABLE_PROJECT_SETTINGS_OVERRIDES: ReadonlySet<ProjectScopedServerSettin
   }[ProjectScopedServerSettingKey]
 >([
   "defaultModelSelection",
+  "defaultThreadPolicySelection",
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",
   "pullRequestMergeMethod",
@@ -1552,8 +1506,68 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+/** A value a plugin settings page saved. Keys are owned by the web host, not by plugins. */
+export const ExtensionSettingValue = Schema.Union([
+  Schema.Boolean,
+  Schema.Number.check(Schema.isFinite()),
+  Schema.String.check(Schema.isMaxLength(4096)),
+  SecretReference,
+]);
+export type ExtensionSettingValue = typeof ExtensionSettingValue.Type;
+const ExtensionSettingKey = TrimmedNonEmptyString.check(Schema.isMaxLength(1536));
+const ExtensionSettings = Schema.Record(ExtensionSettingKey, ExtensionSettingValue);
+
+export const DEFAULT_PLUGIN_DAILY_CALL_LIMIT = 50;
+export const MAX_PLUGIN_DAILY_CALL_LIMIT = 10_000;
+/** What the user allows one plugin to spend on models. The host enforces it; a plugin's settings page cannot write it. */
+const PluginGenerationSetting = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  dailyCallLimit: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_PLUGIN_DAILY_CALL_LIMIT })),
+  ),
+});
+const PluginGenerationSettings = Schema.Record(
+  TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  PluginGenerationSetting,
+);
+
+export const PluginModelRoleSeat = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("inherit") }),
+  /** Follows the live models like a plugin's `auto` default, so editing a role doesn't freeze it. */
+  Schema.Struct({
+    kind: Schema.Literal("auto"),
+    effort: Schema.optionalKey(Schema.Literals(["low", "medium", "high", "xhigh", "max"])),
+  }),
+  Schema.Struct({ kind: Schema.Literal("model"), selection: ModelSelection }),
+]);
+export type PluginModelRoleSeat = typeof PluginModelRoleSeat.Type;
+/** The user's models by role ID. A role without an entry uses the plugin's defaults. */
+const PluginModelRoles = Schema.Record(
+  TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  Schema.NonEmptyArray(PluginModelRoleSeat).check(Schema.isMaxLength(8)),
+);
+
+const PluginModelPreferences = Schema.Record(
+  TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  Schema.String.check(Schema.isMaxLength(4096)),
+);
+
+const PluginModelExclusions = Schema.Record(
+  TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(200))).check(Schema.isMaxLength(64)),
+);
+
 export const ServerSettings = Schema.Struct({
-  cliProxy: Schema.optionalKey(CliProxyConnection),
+  extensionSettings: Schema.optionalKey(ExtensionSettings).pipe(
+    Schema.decodeTo(
+      ExtensionSettings,
+      SchemaTransformation.transformOptional({
+        decode: (value) => Option.some(Option.getOrElse(value, () => ({}))),
+        // Keep the sparse wire defaults digest compatible with hosts predating extensions.
+        encode: (value) => Option.filter(value, (settings) => Object.keys(settings).length > 0),
+      }),
+    ),
+  ),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -1625,6 +1639,9 @@ export const ServerSettings = Schema.Struct({
   projectAutoPullOverrides: Schema.Record(ProjectId, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  defaultThreadPolicySelection: ThreadPolicyDefaultSelection.pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   defaultModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1647,13 +1664,25 @@ export const ServerSettings = Schema.Struct({
   ),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /** Offer the bundled pstack skills in every provider composer. */
+  /** Offer the pstack plugin's skills in every provider composer. */
   pstackEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Off by default: turning it on moves skill folders out of the user's Claude and Codex homes. */
   skillsLibraryEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** On by default: each settled run costs a text generation call unless its project opts out. */
   enableAssistedLearning: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   enableMemoryCuration: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Stops calls plugins make through the generation service. Agent runs and T3 Code's own text
+   * generation ignore it. */
+  pausePluginGeneration: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Keyed by plugin id. A plugin without an entry may not call a model. */
+  pluginGeneration: PluginGenerationSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  pluginModelRoles: PluginModelRoles.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /** The user's rules for choosing role models, by plugin ID, such as "never use X". Agents read them. */
+  pluginModelPreferences: PluginModelPreferences.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /** Models a plugin's roles never run on. Each entry matches part of `<instanceId>/<model>` or the model's name. */
+  pluginModelExclusions: PluginModelExclusions.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Off by default: summarizing older history costs text generation calls. */
   enableConversationSummaries: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -1707,11 +1736,6 @@ export const ServerSettings = Schema.Struct({
   hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /**
-   * Index a project when it is added and a worktree while an agent works in it. Off, a checkout
-   * only indexes when something asks it a code question.
-   */
-  autoCodeIndexEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /**
    * Beta: thread groups, for this machine's threads on every client and for its agents. Off hides
    * groups and refuses agent edits; threads keep their group.
@@ -1878,6 +1902,19 @@ export const ServerSettings = Schema.Struct({
 export type ServerSettings = typeof ServerSettings.Type;
 
 export const DEFAULT_SERVER_SETTINGS: ServerSettings = Schema.decodeSync(ServerSettings)({});
+
+export function resolvePluginGeneration(
+  settings: Pick<ServerSettings, "pluginGeneration">,
+  pluginId: string,
+) {
+  const saved = Object.hasOwn(settings.pluginGeneration, pluginId)
+    ? settings.pluginGeneration[pluginId]
+    : undefined;
+  return {
+    enabled: saved?.enabled ?? false,
+    dailyCallLimit: saved?.dailyCallLimit ?? DEFAULT_PLUGIN_DAILY_CALL_LIMIT,
+  };
+}
 
 /**
  * Full settings as a server sends them. Servers older than prompt suggestions omit that key and
@@ -2318,9 +2355,29 @@ export const ServerSettingsOperation = Schema.Literals([
   "write-file",
   "prepare-directory",
   "write-managed-setting",
+  "write-thread-policy-default",
   "use-disallowed-provider",
 ]);
 export type ServerSettingsOperation = typeof ServerSettingsOperation.Type;
+
+/** Why a settings file was rejected. It never holds a value or a key the user chose. */
+export const SettingsFileFault = Schema.Struct({
+  reason: Schema.Literals(["unreadable", "not-an-object", "invalid-setting"]),
+  /** Dot path of the setting at fault, with each key the user chose shown as `*`. */
+  setting: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type SettingsFileFault = typeof SettingsFileFault.Type;
+
+const settingsFileFaultMessage = ({ reason, setting }: SettingsFileFault) => {
+  if (reason === "unreadable") {
+    return "T3 Code could not read settings.json, so it cannot save settings. On the computer running T3 Code, check that the file can be opened, then try again.";
+  }
+  const [fault, fix] =
+    reason === "not-an-object"
+      ? ["it is not a valid JSON object", "fix the file"]
+      : [`${setting ?? "a setting"} is not valid`, "correct that setting"];
+  return `settings.json was rejected because ${fault}, so T3 Code cannot save settings. On the computer running T3 Code, ${fix}, then try again. Running "t3 doctor" there shows where the file is.`;
+};
 
 /** Why a provider the administrator's policy leaves out cannot be used. */
 export const disallowedProviderMessage = (organization: string | undefined, label: string) =>
@@ -2338,10 +2395,16 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
     managedBy: Schema.optional(Schema.String),
     /** For `use-disallowed-provider`: the provider's name as users know it. */
     providerLabel: Schema.optional(Schema.String),
+    /** For `read-file`: why a save was refused to protect the file. */
+    fault: Schema.optional(SettingsFileFault),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
+    if (this.fault !== undefined) return settingsFileFaultMessage(this.fault);
+    if (this.operation === "write-thread-policy-default") {
+      return "Changing thread policy defaults requires orchestration:operate permission.";
+    }
     if (this.operation === "write-managed-setting") {
       return `${this.managedSetting ?? "This setting"} is managed by ${this.managedBy ?? "your organization"} and cannot be changed.`;
     }
@@ -2374,7 +2437,9 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
-  cliProxy: Schema.optionalKey(CliProxyConnection),
+  extensionSettings: Schema.optionalKey(
+    Schema.Record(ExtensionSettingKey, Schema.NullOr(ExtensionSettingValue)),
+  ),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   setModelFavorites: Schema.optionalKey(
@@ -2462,6 +2527,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  defaultThreadPolicySelection: Schema.optionalKey(ThreadPolicyDefaultSelection),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
@@ -2478,11 +2544,29 @@ export const ServerSettingsPatch = Schema.Struct({
       ),
     ),
   ),
+  /**
+   * The override keys each `projectSettingsOverrides` entry changes: a named key the entry omits is
+   * cleared, and the others keep what is stored. Send the whole entry too, because servers that
+   * predate this ignore it. Without it the entry replaces the stored one.
+   */
+  projectSettingsOverrideKeys: Schema.optionalKey(
+    Schema.Record(ProjectId, Schema.Array(Schema.String)),
+  ),
   enableAgentDeviceAccess: Schema.optionalKey(Schema.Boolean),
   pstackEnabled: Schema.optionalKey(Schema.Boolean),
   skillsLibraryEnabled: Schema.optionalKey(Schema.Boolean),
   enableAssistedLearning: Schema.optionalKey(Schema.Boolean),
   enableMemoryCuration: Schema.optionalKey(Schema.Boolean),
+  pausePluginGeneration: Schema.optionalKey(Schema.Boolean),
+  pluginGeneration: Schema.optionalKey(PluginGenerationSettings),
+  /** Changes only the roles it names. Null returns a role to the plugin's defaults. */
+  setPluginModelRoles: Schema.optionalKey(
+    Schema.Record(PluginModelRoles.key, Schema.NullOr(PluginModelRoles.value)),
+  ),
+  /** Changes only the plugins it names. */
+  setPluginModelPreferences: Schema.optionalKey(PluginModelPreferences),
+  /** Replaces the lists of the plugins it names. */
+  setPluginModelExclusions: Schema.optionalKey(PluginModelExclusions),
   enableConversationSummaries: Schema.optionalKey(Schema.Boolean),
   contextRestartAboveTokens: Schema.optionalKey(Schema.NullOr(ContextRestartAboveTokens)),
   enableModelEvaluations: Schema.optionalKey(Schema.Boolean),
@@ -2500,7 +2584,6 @@ export const ServerSettingsPatch = Schema.Struct({
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
-  autoCodeIndexEnabled: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
@@ -2650,7 +2733,6 @@ export function requiredScopesForServerSettingsPatch(
       key === "providers" ||
       key === "providerInstances" ||
       key === "usageLimitSources" ||
-      key === "cliProxy" ||
       key === "textGenerators" ||
       key === "secretProviders" ||
       key === "autoUpdateProviders" ||
@@ -2680,8 +2762,11 @@ export function requiredScopesForServerSettingsPatch(
     ...(changesSettings || (!changesProviders && !changesAccess) ? [AuthSettingsWriteScope] : []),
     ...(changesProviders ? [AuthProvidersManageScope] : []),
     ...(changesAccess ? [AuthAccessWriteScope] : []),
-    // Saving a script is choosing a command for the host to run, wherever the patch carries it.
-    ...(carriesProjectScripts(patch) ? [AuthOrchestrationOperateScope] : []),
+    // Saving a script or a thread policy default chooses what the host runs. A project override
+    // replacement is compared with its stored policy under the server's settings write lock.
+    ...(carriesProjectScripts(patch) || patch.defaultThreadPolicySelection !== undefined
+      ? [AuthOrchestrationOperateScope]
+      : []),
   ];
 }
 

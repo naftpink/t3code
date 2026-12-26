@@ -1,6 +1,8 @@
-import { assert, it } from "@effect/vitest";
+import { assert, it } from "effect-rstest";
 import {
+  type BrowserCredentialBinding,
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -499,4 +501,76 @@ it.effect(
       );
       yield* orchestrator.awaitActiveSteerDelivery(interrupted.threadId);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("closes a saved card once with its reason and keeps that reason", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const {
+      threadId,
+      runId,
+      rootNodeId: originalRoot,
+      readCard,
+    } = yield* seedRunningTurn("secret-request-saved");
+    const browserUse: BrowserCredentialBinding = {
+      version: 1,
+      useId: "browser-use",
+      environmentId: EnvironmentId.make("browser-environment"),
+      threadId,
+      executionHostId: "browser-host",
+      adapterId: "server-browser",
+      browserSessionId: "browser-session",
+      sessionGeneration: 1,
+      profileId: "browser-profile",
+      tabId: "tab",
+      tabIncarnation: "tab-incarnation",
+      frameId: "frame",
+      documentId: "document",
+      fieldId: "field",
+      origin: "https://login.example.test",
+      formActionOrigin: "https://login.example.test",
+      fieldName: "Password",
+      fieldType: "password",
+    };
+    const record = (
+      commandId: string,
+      secretStatus: "saved" | "cancelled",
+      secretEnd?: "used" | "expired" | "revoked",
+    ) =>
+      orchestrator.dispatch({
+        type: "secret_request.record",
+        commandId: CommandId.make(commandId),
+        threadId,
+        runId,
+        nodeId: originalRoot,
+        turnItemId: cardId,
+        label: "Booking details",
+        reason: "To check the passenger in.",
+        browserUse,
+        secretStatus,
+        ...(secretEnd === undefined ? {} : { secretEnd }),
+        ...(secretEnd === "used" ? { fillUncertain: true } : {}),
+      });
+
+    yield* record("secret-request-record:open-saved", "saved");
+    const saved = yield* readCard(cardId);
+    assert.equal(saved?.secretStatus, "saved");
+    // Without the captured field, the card asks for an ordinary secret and no fill can use it.
+    assert.deepEqual(saved?.browserUse, browserUse);
+
+    // A plain cancel has no reason, so it cannot overwrite the saved card.
+    yield* record("secret-request-record:plain-cancel", "cancelled");
+    assert.equal((yield* readCard(cardId))?.secretStatus, "saved");
+
+    // The server records why the value can no longer be used.
+    yield* record("secret-request-record:ended-used", "cancelled", "used");
+    const ended = yield* readCard(cardId);
+    assert.equal(ended?.secretStatus, "cancelled");
+    assert.equal(ended?.secretEnd, "used");
+    assert.isTrue(ended?.fillUncertain);
+
+    // A later close cannot change the reason the user was first shown.
+    yield* record("secret-request-record:ended-again", "cancelled", "revoked");
+    assert.equal((yield* readCard(cardId))?.secretEnd, "used");
+  }).pipe(Effect.provide(layerTest)),
 );

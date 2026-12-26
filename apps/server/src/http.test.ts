@@ -1,5 +1,5 @@
-import { expect, it } from "@effect/vitest";
-import { describe } from "vite-plus/test";
+import { expect, it } from "effect-rstest";
+import { describe } from "@rstest/core";
 import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -36,7 +36,11 @@ import {
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
 } from "@t3tools/shared/mcpApp";
-import { AuthOrchestrationOperateScope, ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ProviderDriverKind,
+} from "@t3tools/contracts";
 import { layerOtlpSerialization } from "@t3tools/shared/observability";
 import {
   DESKTOP_READINESS_PROOF_PATH,
@@ -51,6 +55,12 @@ import * as ServerConfig from "./config.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
+import {
+  FeatureRuntime,
+  InstalledFeatures,
+  layerEmpty as layerEmptyFeatures,
+} from "./plugins/FeatureRuntime.ts";
+import { ProviderPluginSource } from "./plugins/ProviderPluginSource.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
@@ -491,6 +501,201 @@ it.layer(
     Layer.provideMerge(NodeServices.layer),
   ),
 )("static HTTP responses", (it) => {
+  it.effect(
+    "serves only the selected browser files and keeps missing federation requests out of the SPA",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-installed-http-" });
+        yield* fs.writeFileString(path.join(staticDir, "index.html"), "shell");
+        const selectionPath = "/federation/provider-plugins.json";
+        const defaults = yield* makeStaticRequest(staticDir);
+        expect((yield* defaults(selectionPath)).status).toBe(204);
+        const featurePath = "/federation/feature-plugins.json";
+        expect((yield* defaults(featurePath)).status).toBe(204);
+        expect((yield* defaults("/federation/missing")).status).toBe(404);
+        const root = "/federation/installed/" + "a".repeat(64);
+        const web = root + "/web/remoteEntry.js";
+        const node = root + "/node/remoteEntry.js";
+        const selection = { format: 1, plugins: [] } as const;
+        const featureWeb = "/federation/installed/" + "b".repeat(64) + "/web/mf-manifest.json";
+        const unreadyWeb = "/federation/installed/" + "c".repeat(64) + "/web/mf-manifest.json";
+        const feature = {
+          pluginId: "example/context",
+          releaseId: "one",
+          format: 1,
+          hostApiVersion: "1",
+          effectVersion: "4",
+          reactVersion: "19",
+          contributions: [{ kind: "toolbar", localId: "append", order: 0 }],
+          operations: [{ localId: "query", version: "1", scope: "thread", access: "read" }],
+          artifacts: {
+            web: { entry: featureWeb, expose: "./ui" },
+            node: { entry: "node/mf-manifest.json", expose: "./feature" },
+          },
+        } as const;
+        const serve = makeStaticRequest(staticDir).pipe(
+          Effect.provideService(InstalledFeatures, {
+            resourceRoots: new Map(),
+            companionUses: new Map(),
+            selection: {
+              format: 1,
+              plugins: [
+                { enabled: true, release: feature },
+                {
+                  enabled: true,
+                  release: {
+                    ...feature,
+                    format: 29,
+                    pluginId: "example/unready",
+                    artifacts: {
+                      ...feature.artifacts,
+                      web: { ...feature.artifacts.web, entry: unreadyWeb },
+                    },
+                  },
+                },
+              ],
+            },
+            unavailable: [],
+            webFiles: new Map([
+              [featureWeb, new TextEncoder().encode("feature")],
+              [unreadyWeb, new TextEncoder().encode("unready")],
+            ]),
+            nodeFiles: new Map([
+              [featureWeb.replace("/web/", "/node/"), new TextEncoder().encode("private")],
+            ]),
+          }),
+          Effect.provideService(ProviderPluginSource, {
+            waiting: [],
+            rememberAccounts: Effect.void,
+            selection,
+            installation: {
+              selection,
+              unavailable: [],
+              webFiles: new Map([[web, new TextEncoder().encode("browser")]]),
+              nodeFiles: new Map([[node, new TextEncoder().encode("local")]]),
+            },
+          }),
+        );
+        const withoutRuntime = yield* serve;
+        expect(yield* (yield* withoutRuntime(featurePath)).json).toMatchObject({
+          plugins: [{ release: { pluginId: feature.pluginId } }],
+        });
+        expect((yield* withoutRuntime(unreadyWeb)).status).toBe(404);
+        const request = yield* serve.pipe(Effect.provide(layerEmptyFeatures));
+        const features = yield* request(featurePath);
+        expect(features.headers["cache-control"]).toBe("no-store");
+        expect(yield* features.json).toMatchObject({
+          plugins: [{ release: { artifacts: { web: { entry: featureWeb } } } }],
+        });
+        expect(yield* (yield* request(featurePath)).text).not.toContain("node");
+        expect(yield* (yield* request(featureWeb)).text).toBe("feature");
+        expect((yield* request(unreadyWeb)).status).toBe(404);
+        expect((yield* request(featureWeb.replace("/web/", "/node/"))).status).toBe(404);
+        const { hostApiVersion, operations, releaseId } = feature;
+        const unready = {
+          pluginId: "example/unready",
+          releaseId,
+          hostApiVersion,
+          operations,
+          available: false,
+        };
+        let catalog: FeatureRuntime["Service"]["catalog"] = [unready];
+        const late = yield* serve.pipe(
+          Effect.updateService(FeatureRuntime, (runtime) => ({
+            ...runtime,
+            get catalog() {
+              return catalog;
+            },
+          })),
+          Effect.provide(layerEmptyFeatures),
+        );
+        const servedIds = Effect.gen(function* () {
+          const body = yield* (yield* late(featurePath)).text;
+          return [feature.pluginId, unready.pluginId].filter((id) => body.includes(id));
+        });
+        expect(yield* servedIds).toEqual([feature.pluginId]);
+        expect((yield* late(unreadyWeb)).status).toBe(404);
+        catalog = [{ ...unready, available: true }];
+        expect(yield* servedIds).toEqual([feature.pluginId, unready.pluginId]);
+        expect(yield* (yield* late(unreadyWeb)).text).toBe("unready");
+        const response = yield* request(selectionPath);
+        expect(response.headers["cache-control"]).toBe("no-store");
+        expect(yield* response.json).toEqual(selection);
+        expect(yield* (yield* request(web)).text).toBe("browser");
+        expect(yield* (yield* request(web, { method: "HEAD" })).text).toBe("");
+        for (const resource of [node, root + "/inventory.json", root + "/web/missing.js"]) {
+          expect((yield* request(resource)).status).toBe(404);
+        }
+      }),
+  );
+
+  it.effect("serves a live selection to the browser without its Node targets", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-live-http-" });
+      yield* fs.writeFileString(path.join(staticDir, "index.html"), "shell");
+      const release = (pluginId: string, node: string, web: string) => ({
+        format: 1 as const,
+        pluginId,
+        releaseId: "release-1",
+        hostApiVersion: "1",
+        effectVersion: "4.0.0",
+        providers: [
+          {
+            localId: "fixture",
+            driverKind: ProviderDriverKind.make(pluginId.replace("/", "")),
+            driverOrder: 100,
+          },
+        ],
+        artifacts: {
+          node: { entry: node, expose: "./provider" },
+          web: { entry: web, expose: "./provider" },
+        },
+      });
+      const installedWeb = `/federation/installed/${"a".repeat(64)}/web/mf-manifest.json`;
+      const selection = {
+        format: 1 as const,
+        plugins: [
+          { enabled: true, release: release("t3/local", "node/mf-manifest.json", installedWeb) },
+          {
+            enabled: true,
+            release: release(
+              "t3/live",
+              "https://node.example.test/private/mf-manifest.json",
+              "https://cdn.example.test/release-1/web/mf-manifest.json",
+            ),
+          },
+        ],
+      };
+      const config = yield* ServerConfig.ServerConfig;
+      const request = yield* makeStaticRequest(staticDir).pipe(
+        Effect.provideService(ServerConfig.ServerConfig, {
+          ...config,
+          devUrl: new URL("http://127.0.0.1:5733"),
+        }),
+        Effect.provideService(ProviderPluginSource, {
+          waiting: [],
+          rememberAccounts: Effect.void,
+          selection,
+          installation: { selection, unavailable: [], webFiles: new Map(), nodeFiles: new Map() },
+        }),
+      );
+      const body = yield* (yield* request("/federation/provider-plugins.json")).text;
+      expect(body).not.toContain("node/mf-manifest.json");
+      expect(body).not.toContain("node.example.test");
+      expect(JSON.parse(body)).toEqual({
+        format: 2,
+        plugins: selection.plugins.map(({ enabled, release: { artifacts, ...rest } }) => ({
+          enabled,
+          release: { ...rest, artifacts: { web: artifacts.web } },
+        })),
+      });
+    }),
+  );
+
   it.effect("revalidates non-HTML files and returns changed contents", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

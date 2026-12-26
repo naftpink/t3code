@@ -3,10 +3,19 @@ import type {
   DesktopAppStageLabel,
   DesktopRuntimeArch,
   DesktopRuntimeInfo,
+  DesktopPackagedPluginDefaults,
+  FeatureInstallPointer,
+  ProviderInstallPointer,
 } from "@t3tools/contracts";
+import {
+  readProviderPin,
+  readFeaturePin,
+  type ProviderInstallationError,
+} from "@t3tools/plugin-api/installation";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -48,6 +57,19 @@ export class DesktopEnvironment extends Context.Service<
     readonly baseDir: string;
     readonly configuredT3Home: Option.Option<string>;
     readonly stateDir: string;
+    readonly packagedPluginDefaults?: DesktopPackagedPluginDefaults;
+    /**
+     * The saved plugin selections when the app started. Its window uses the same ones, so a server
+     * that comes back after a crash matches it. Restart applies changes by relaunching the app.
+     */
+    readonly featureActivation: Effect.Effect<
+      FeatureInstallPointer | "none",
+      ProviderInstallationError
+    >;
+    readonly providerActivation: Effect.Effect<
+      ProviderInstallPointer | "none",
+      ProviderInstallationError
+    >;
     readonly desktopSettingsPath: string;
     readonly clientSettingsPath: string;
     readonly savedEnvironmentRegistryPath: string;
@@ -145,8 +167,15 @@ function resolveDesktopRuntimeInfo(input: {
 
 const make = Effect.fn("desktop.environment.make")(function* (
   input: MakeDesktopEnvironmentInput,
-): Effect.fn.Return<DesktopEnvironment["Service"], Config.ConfigError, Path.Path> {
+): Effect.fn.Return<
+  DesktopEnvironment["Service"],
+  Config.ConfigError,
+  Path.Path | FileSystem.FileSystem
+> {
   const path = yield* Path.Path;
+  const files = Context.make(Path.Path, path).pipe(
+    Context.add(FileSystem.FileSystem, yield* FileSystem.FileSystem),
+  );
   const config = yield* DesktopConfig.DesktopConfig;
   const homeDirectory = input.homeDirectory;
   const devServerUrl = config.devServerUrl;
@@ -202,6 +231,12 @@ const make = Effect.fn("desktop.environment.make")(function* (
     baseDir,
     configuredT3Home: config.t3Home,
     stateDir,
+    ...(input.isPackaged &&
+      !isDevelopment && {
+        packagedPluginDefaults: { appPath: input.appPath, resourcesPath },
+      }),
+    featureActivation: yield* Effect.cached(readFeaturePin(stateDir).pipe(Effect.provide(files))),
+    providerActivation: yield* Effect.cached(readProviderPin(stateDir).pipe(Effect.provide(files))),
     desktopSettingsPath: path.join(stateDir, "desktop-settings.json"),
     clientSettingsPath: path.join(stateDir, CLIENT_SETTINGS_FILE_NAME),
     savedEnvironmentRegistryPath: path.join(stateDir, "saved-environments.json"),

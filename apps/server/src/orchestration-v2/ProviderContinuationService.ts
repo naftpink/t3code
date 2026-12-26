@@ -16,6 +16,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
+import { chooseWakeDelivery, isWakeStranded, type WakeDelivery } from "./wakeDelivery.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
 
@@ -83,21 +84,26 @@ export const layer = Layer.effectDiscard(
         return [Math.min(100 * 2 ** Math.min(attempt, 6), 5_000), updated] as const;
       });
 
-    // Cancelling or stopping a queued continuation ends it unstarted; only the request can release the adapter's wake latch.
-    const releaseIfNeverStarted = Effect.fn("ProviderContinuationService.releaseIfNeverStarted")(
+    // Only the request can release the adapter's wake latch when no run will drain the wake.
+    const releaseIfUndrained = Effect.fn("ProviderContinuationService.releaseIfUndrained")(
       function* (
         request: ProviderContinuationRequests.ProviderContinuationRequest,
         messageId: MessageId,
+        delivery: WakeDelivery,
         dispatched: Orchestrator.OrchestratorV2DispatchResult,
       ) {
-        const onRunEndedWithoutStarting = request.onRunEndedWithoutStarting;
-        if (onRunEndedWithoutStarting === undefined) return;
-        const runId = dispatched.storedEvents.flatMap(({ event }) =>
+        const { providerThreadId: source, dropWake, onRunEndedWithoutStarting } = request;
+        const run = dispatched.storedEvents.flatMap(({ event }) =>
           event.type === "run.created" && event.payload.userMessageId === messageId
-            ? [event.payload.id]
+            ? [event.payload]
             : [],
         )[0];
-        if (runId === undefined) return;
+        const created =
+          run === undefined ? null : { session: run.providerThreadId, endedUnstarted: false };
+        if (dropWake !== undefined && isWakeStranded(source, delivery, created)) {
+          return yield* dropWake();
+        }
+        if (run === undefined || (dropWake ?? onRunEndedWithoutStarting) === undefined) return;
         yield* threads
           .streamStoredEventsFrom({
             threadId: request.threadId,
@@ -108,16 +114,26 @@ export const layer = Layer.effectDiscard(
             Stream.filter(
               ({ event }) =>
                 event.type === "run.updated" &&
-                event.payload.id === runId &&
+                event.payload.id === run.id &&
                 ThreadManagementService.isTerminalRunStatus(event.payload.status),
             ),
             Stream.runHead,
-            Effect.flatMap((ended) =>
-              Option.isSome(ended) &&
-              ended.value.event.type === "run.updated" &&
-              ended.value.event.payload.startedAt === null
-                ? onRunEndedWithoutStarting()
-                : Effect.void,
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.void,
+                onSome: ({ event }) => {
+                  if (event.type !== "run.updated") return Effect.void;
+                  const endedUnstarted = event.payload.startedAt === null;
+                  if (dropWake === undefined) {
+                    return endedUnstarted
+                      ? (onRunEndedWithoutStarting?.() ?? Effect.void)
+                      : Effect.void;
+                  }
+                  // A queued run can move to another session before it starts.
+                  const ended = { session: event.payload.providerThreadId, endedUnstarted };
+                  return isWakeStranded(source, delivery, ended) ? dropWake() : Effect.void;
+                },
+              }),
             ),
             Effect.catchCause((cause) =>
               Effect.logWarning("orchestration-v2.provider-continuation.run-watch-failed", {
@@ -135,7 +151,7 @@ export const layer = Layer.effectDiscard(
       function* (request: ProviderContinuationRequests.ProviderContinuationRequest) {
         const projection = yield* threads.getThreadRecords(
           request.threadId,
-          ["messages", "runs", "providerTurns"],
+          ["messages", "runs", "providerTurns", "providerThreads"],
           {
             messageIds:
               request.delegatedCompletion === undefined
@@ -244,6 +260,17 @@ export const layer = Layer.effectDiscard(
             ordinal: projection.messages.length + 1,
           }));
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
+        const delivery =
+          request.delivery === "message_text"
+            ? "text"
+            : request.dropWake === undefined
+              ? "buffered"
+              : chooseWakeDelivery({
+                  source: request.providerThreadId,
+                  active: projection.thread.activeProviderThreadId,
+                  selectedInstance: projection.thread.modelSelection.instanceId,
+                  sessions: projection.providerThreads,
+                });
         const dispatch = threads
           .dispatch({
             type: "message.dispatch",
@@ -260,9 +287,13 @@ export const layer = Layer.effectDiscard(
             dispatchMode: { type: "queue_after_active" },
             createdBy: "agent",
             // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
-            creationSource: request.delivery === "message_text" ? "server" : "provider",
+            creationSource: delivery === "text" ? "server" : "provider",
           })
-          .pipe(Effect.tap((dispatched) => releaseIfNeverStarted(request, messageId, dispatched)));
+          .pipe(
+            Effect.tap((dispatched) =>
+              releaseIfUndrained(request, messageId, delivery, dispatched),
+            ),
+          );
         // Catch after dispatchIfCurrent so adapters see raw failures first; clearIfCurrent is idempotent and covers others.
         const logInstanceDisabled = (
           error: ThreadManagementService.ThreadManagementProviderInstanceDisabledError,

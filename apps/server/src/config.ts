@@ -1,6 +1,4 @@
 import * as Context from "effect/Context";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { PSTACK_SOURCE_ROOT_ENV } from "@t3tools/shared/pstack";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -10,7 +8,12 @@ import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-import type { OtlpEndpointSource } from "@t3tools/contracts";
+import type {
+  DesktopPackagedPluginDefaults,
+  FeatureInstallPointer,
+  OtlpEndpointSource,
+  ProviderInstallPointer,
+} from "@t3tools/contracts";
 import { sweepStalePendingAttachments } from "./attachmentStore.ts";
 import { markNoCopyOnWrite } from "./noCopyOnWrite.ts";
 import {
@@ -49,7 +52,6 @@ export interface ServerDerivedPaths {
   readonly workflowsDir: string;
   readonly worktreeCheckoutCacheDir: string;
   readonly attachmentsDir: string;
-  readonly codeIndexDir: string;
   readonly browserArtifactsDir: string;
   readonly logsDir: string;
   readonly serverTracePath: string;
@@ -102,6 +104,11 @@ export class ServerConfig extends Context.Service<
     readonly noBrowser: boolean;
     readonly startupPresentation: StartupPresentation;
     readonly desktopBootstrapToken: string | undefined;
+    readonly packagedPluginDefaults?: DesktopPackagedPluginDefaults;
+    readonly featureActivation?: FeatureInstallPointer | "none" | "unreadable" | undefined;
+    readonly providerActivation?: ProviderInstallPointer | "none" | "unreadable" | undefined;
+    /** Left out by an earlier server of the same desktop launch, so this one leaves them out too. */
+    readonly heldProviderPlugins?: ReadonlyArray<string>;
     readonly desktopBootstrapSecret?: string | undefined;
     readonly desktopReadinessSecret?: string | undefined;
     readonly shellEnvironmentPrepared?: boolean | undefined;
@@ -173,7 +180,6 @@ export const deriveServerPaths = Effect.fn(function* (
     workflowsDir: join(baseDir, "workflows"),
     worktreeCheckoutCacheDir: join(providerStatusCacheDir, "worktree-checkouts"),
     attachmentsDir,
-    codeIndexDir: join(stateDir, "code-index"),
     browserArtifactsDir: join(stateDir, "browser-artifacts"),
     logsDir,
     serverTracePath: join(logsDir, "server.trace.ndjson"),
@@ -203,7 +209,6 @@ export const ensureServerDirectories = Effect.fn(function* (derivedPaths: Server
       fs.makeDirectory(derivedPaths.providerLogsDir, { recursive: true }),
       fs.makeDirectory(derivedPaths.terminalLogsDir, { recursive: true }),
       fs.makeDirectory(derivedPaths.attachmentsDir, { recursive: true }),
-      fs.makeDirectory(derivedPaths.codeIndexDir, { recursive: true }),
       fs.makeDirectory(derivedPaths.worktreesDir, { recursive: true }),
       fs.makeDirectory(path.dirname(derivedPaths.keybindingsConfigPath), { recursive: true }),
       fs.makeDirectory(path.dirname(derivedPaths.settingsPath), { recursive: true }),
@@ -307,25 +312,3 @@ export const resolveStaticDir = Effect.fn(function* () {
   }
   return undefined;
 });
-
-export const resolvePstackSourceRoot = Effect.fn("ServerConfig.resolvePstackSourceRoot")(
-  function* () {
-    const { join, resolve } = yield* Path.Path;
-    const fs = yield* FileSystem.FileSystem;
-    const environment = yield* HostProcess.Environment;
-    const override = environment[PSTACK_SOURCE_ROOT_ENV];
-    if (
-      override &&
-      (yield* fs.exists(join(override, "pack.json"))) &&
-      (yield* fs.exists(join(override, "content")))
-    )
-      return resolve(override);
-    const bundled = resolve(join(import.meta.dirname, "pstack"));
-    if (
-      (yield* fs.exists(join(bundled, "pack.json"))) &&
-      (yield* fs.exists(join(bundled, "content")))
-    )
-      return bundled;
-    return resolve(join(import.meta.dirname, "../../../packages/pstack"));
-  },
-);

@@ -1,9 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Rsbuild's dev server runs before an Effect runtime exists.
+import type * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
 import type { RequestHandler, RsbuildConfig } from "@rsbuild/core";
 import { decodeProviderPluginSelection } from "@t3tools/plugin-api/release";
+import { decodeUiPluginSelection } from "@t3tools/plugin-api/ui-release";
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 import compression from "compression";
 
@@ -39,15 +41,35 @@ function devProxyTarget(): string | undefined {
 export function devServerConfig(root: string): Pick<RsbuildConfig, "dev" | "server"> {
   const target = devProxyTarget();
   // A previous opt-in build may have left staged remotes in public/.
-  const selection = process.env.T3CODE_PROVIDER_PLUGINS?.trim();
-  const plugins = selection ? decodeProviderPluginSelection(JSON.parse(selection)).plugins : [];
-  const unselected = ["federation/grok", "federation/fixture"].filter(
-    (directory) =>
-      !plugins.some(
-        ({ enabled, release }) =>
-          enabled && release.artifacts.web.entry.startsWith(`/${directory}/`),
-      ),
-  );
+  const providers = process.env.T3CODE_PROVIDER_PLUGINS?.trim();
+  const ui = process.env.T3CODE_UI_PLUGINS?.trim();
+  const providerPlugins = providers
+    ? decodeProviderPluginSelection(JSON.parse(providers)).plugins
+    : [];
+  const stagedProviders = providerPlugins.flatMap(({ enabled, release }) => {
+    const entry = release.artifacts.web.entry;
+    return enabled && entry.startsWith("/federation/installed/")
+      ? [NodePath.posix.dirname(entry) + "/"]
+      : [];
+  });
+  const uiPlugins = ui ? decodeUiPluginSelection(JSON.parse(ui)).plugins : [];
+  const unselectedDirectories = (
+    plugins: typeof providerPlugins | typeof uiPlugins,
+    names: string[],
+  ) =>
+    names
+      .map((name) => `federation/${name}`)
+      .filter(
+        (directory) =>
+          !plugins.some(
+            ({ enabled, release }) =>
+              enabled && release.artifacts.web.entry.startsWith(`/${directory}/`),
+          ),
+      );
+  const unselected = [
+    ...unselectedDirectories(providerPlugins, ["grok", "fixture", "installed"]),
+    ...unselectedDirectories(uiPlugins, ["composer-layout", "draft-action", "follow"]),
+  ];
   // Allow Tailnet hosts for sharing; Tailscale-controlled DNS prevents attacker rebinding.
   const allowedHosts = [
     ".ts.net",
@@ -84,6 +106,13 @@ export function devServerConfig(root: string): Pick<RsbuildConfig, "dev" | "serv
                 prefix,
                 {
                   target,
+                  ...(prefix === "/federation/installed" && stagedProviders.length
+                    ? {
+                        bypass: (request: NodeHttp.IncomingMessage) =>
+                          stagedProviders.some((directory) => request.url?.startsWith(directory)) ||
+                          undefined,
+                      }
+                    : {}),
                   // Keep the client's Host: OAuth metadata, cookie Origin checks and DPoP proofs
                   // all compare against the URL the client used.
                   changeOrigin: false,

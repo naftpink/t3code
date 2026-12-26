@@ -39,9 +39,6 @@ on:
       label:
         required: true
         type: string
-      runner:
-        required: true
-        type: string
       platform:
         required: true
         type: string
@@ -85,13 +82,6 @@ on:
         required: false
         default: false
         type: boolean
-      # A runner of the target's own platform and architecture, for a `runner`
-      # that cannot execute the target. The build job skips everything that
-      # runs the packaged binaries, and a second job runs it there.
-      verify_runner:
-        required: false
-        default: ""
-        type: string
       # Whether this job saves the workspace pnpm store. Release's two Macs
       # install the same store on the same runner type, so only one saves it.
       save_pnpm_store:
@@ -137,57 +127,20 @@ permissions:
   contents: read
 
 jobs:
-  # `runner` and `verify_runner` are caller-supplied strings used directly as
-  # `runs-on`, so this workflow cannot tell a hosted pool from a private one on
-  # its own. Fail closed before either job is scheduled: a caller that passes
-  # `self-hosted`, a `*-runner` label, or anything outside the pools this
-  # workflow is designed for stops here instead of running release work (with
-  # release secrets) on hardware this repository does not control. The static
-  # half of the same policy is .github/scripts/check-runner-labels.py.
-  validate:
-    name: Validate runner inputs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Reject private runner labels
-        shell: bash
-        env:
-          RUNNER_LABEL: ${{ inputs.runner }}
-          VERIFY_RUNNER_LABEL: ${{ inputs.verify_runner }}
-        run: |
-          set -euo pipefail
-          # Standard GitHub-hosted images only.
-          allowed='^(ubuntu-(latest|22\.04|24\.04|26\.04)(-arm)?|macos-(latest|14|15|26)(-intel)?|windows-(latest|2022|2025|11-arm))$'
-          failed=0
-          check_label() {
-            local name="$1" label="$2" required="$3"
-            if [[ -z "$label" ]]; then
-              if [[ "$required" == "true" ]]; then
-                echo "::error::inputs.$name is empty, but this workflow needs a hosted runner label."
-                failed=1
-              fi
-              return 0
-            fi
-            # A private label is either a `*-runner` pool or simply outside the
-            # hosted pools above (GitHub's own self-hosted selector included).
-            if [[ "$label" == *-runner* ]] || [[ ! "$label" =~ $allowed ]]; then
-              echo "::error::inputs.$name=$label is not a hosted runner label (standard GitHub-hosted Ubuntu, macOS or Windows image)."
-              failed=1
-            else
-              echo "inputs.$name=$label is a hosted runner label."
-            fi
-          }
-          check_label runner "$RUNNER_LABEL" true
-          check_label verify_runner "$VERIFY_RUNNER_LABEL" false
-          exit "$failed"
-
   build:
     name: Build ${{ inputs.label }}
-    needs: [validate]
-    runs-on: ${{ inputs.runner }}
+    # Windows cross-compiles on Linux. Under Rosetta on a hosted Mac, the x64 app takes too long to
+    # start for its launch check, so it is built and checked on Intel.
+    runs-on: >-
+      ${{ inputs.platform == 'mac' && inputs.arch == 'x64' && 'macos-26-intel' ||
+          inputs.platform == 'mac' && (inputs.arch == 'arm64' && inputs.ref == github.sha &&
+          (!inputs.untrusted_bundle || inputs.validation_only) &&
+          github.repository == 'ScriptedAlchemy/t3code' && github.actor_id == github.repository_owner_id && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.user.id == github.repository_owner_id && github.event.pull_request.head.repo.full_name == github.repository)) && 'macbook-pro' || 'macos-latest') ||
+          inputs.platform == 'linux' && inputs.arch == 'arm64' && 'ubuntu-24.04-arm' ||
+          'ubuntu-24.04' }}
     # Windows waits for the Linux CLI archive inside its own budget (see
     # "Wait for Linux CLI archive"), so it gets that wait on top of the usual 30.
-    timeout-minutes: ${{ inputs.platform == 'win' && 210 || 30 }}
+    timeout-minutes: ${{ inputs.platform == 'win' && 210 || (inputs.platform == 'mac' && inputs.arch == 'x64') && 60 || 30 }}
     env:
       T3CODE_CLERK_PUBLISHABLE_KEY: ${{ inputs.clerk_publishable_key }}
       T3CODE_CLERK_JWT_TEMPLATE: ${{ inputs.clerk_jwt_template }}
@@ -291,7 +244,11 @@ jobs:
             cert_path="$compatible_cert_path"
           fi
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          keychains=("$keychain")
+          while IFS= read -r path; do
+            keychains+=("$path")
+          done < <(security list-keychains -d user | sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p')
+          security list-keychains -d user -s "${keychains[@]}"
           identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
           if [[ -z "$identity" ]]; then
             echo "No Developer ID Application identity found in CSC_LINK." >&2
@@ -300,6 +257,11 @@ jobs:
           echo "::add-mask::$keychain_password"
           echo "T3CODE_MACOS_SIGNING_CERTIFICATE=$cert_path" >> "$GITHUB_ENV"
           echo "T3CODE_CLI_MAC_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          if [[ "${{ inputs.untrusted_bundle }}" != "true" ]]; then
+            signing_bin="$(mktemp -d "$RUNNER_TEMP/signing-bin.XXXXXXXX")"
+            install -m 755 .github/scripts/codesign-with-retry.sh "$signing_bin/codesign"
+            echo "$signing_bin" >> "$GITHUB_PATH"
+          fi
           echo "macOS CLI signing enabled."
 
       # pnpm checks the lockfile and policy before reusing this result. A missing
@@ -602,7 +564,7 @@ jobs:
             ${extra_args[@]+"${extra_args[@]}"}
 
       - name: Smoke-test CLI archive
-        if: inputs.cli_archive && inputs.verify_runner == ''
+        if: inputs.cli_archive && inputs.platform != 'win'
         shell: bash
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
 
@@ -660,8 +622,7 @@ jobs:
                 exit 0
               }
               $jobs = Invoke-RestMethod -Headers $headers -Uri "$run/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100"
-              # The Linux build is unlisted until its validate job finishes, which
-              # can take any time on a busy hosted queue, so absence is not failure.
+              # The Linux job may not be listed yet when Windows starts first.
               $linux = $jobs.jobs | Where-Object { $_.name.EndsWith($env:LINUX_JOB) } | Select-Object -First 1
               if ($linux -and $linux.conclusion) {
                 # The upload may have landed between the two requests above.
@@ -727,7 +688,7 @@ jobs:
             --skip-build
             --verbose
           )
-          if [[ -n "${{ inputs.verify_runner }}" ]]; then
+          if [[ "${{ inputs.platform }}" == "win" ]]; then
             args+=(--keep-stage)
           fi
 
@@ -850,11 +811,30 @@ jobs:
           set -euo pipefail
           check=(node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/desktop-launch-check")
           if [[ "${{ inputs.platform }}" == "mac" ]]; then
+            # A test build can otherwise block on the installed app's keychain prompt.
+            check+=(--isolated)
             mount="$RUNNER_TEMP/desktop-launch-dmg"
             hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$(ls "$GITHUB_WORKSPACE"/release/*.dmg)"
             trap 'hdiutil detach "$mount" -force >/dev/null || true' EXIT
             app=$(ls -d "$mount"/*.app)
             executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
+            if [[ "${{ inputs.arch }}" == "x64" ]]; then
+              if [[ "$(uname -m)" == arm64 ]]; then
+                check+=(--rosetta)
+              fi
+              resources="$app/Contents/Resources"
+              lipo "$app/Contents/MacOS/$executable" -verify_arch x86_64
+              lipo "$resources/resource-monitor/t3-resource-monitor" -verify_arch x86_64
+              # Some packages also carry Linux prebuilds. Only check Mach-O addons.
+              found_native=false
+              while IFS= read -r -d '' addon; do
+                if [[ "$(file -b "$addon")" == Mach-O* ]]; then
+                  found_native=true
+                  lipo "$addon" -verify_arch x86_64 || { echo "::error::Wrong architecture in $addon"; exit 1; }
+                fi
+              done < <(find "$resources" -type f -name '*.node' -print0)
+              [[ "$found_native" == true ]] || { echo "::error::No macOS native modules found"; exit 1; }
+            fi
             "${check[@]}" --executable "$app/Contents/MacOS/$executable" \
               --server-entry "$app/Contents/Resources/app.asar/apps/server/dist/bin.mjs"
           else
@@ -866,7 +846,7 @@ jobs:
           fi
 
       - name: Upload launch check output
-        if: failure() && inputs.launch_check
+        if: (failure() || (success() && inputs.validation_only)) && inputs.launch_check
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-launch-check-${{ inputs.platform }}-${{ inputs.arch }}
@@ -876,7 +856,7 @@ jobs:
       # The verify job runs what this host could not: the packaged natives and
       # the CLI. Its scripts are bundled so that job needs no install.
       - name: Stage verification inputs
-        if: inputs.verify_runner != ''
+        if: inputs.platform == 'win'
         shell: bash
         run: |
           set -euo pipefail
@@ -894,7 +874,7 @@ jobs:
             --target=node24 --banner:js="$banner" --outfile=verify/smoke-cli-archive.mjs
 
       - name: Upload verification inputs
-        if: inputs.verify_runner != ''
+        if: inputs.platform == 'win'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verify-${{ inputs.platform }}-${{ inputs.arch }}
@@ -979,9 +959,9 @@ jobs:
 
   verify:
     name: Verify
-    needs: [validate, build]
-    if: inputs.verify_runner != ''
-    runs-on: ${{ inputs.verify_runner }}
+    needs: build
+    if: inputs.platform == 'win'
+    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: 15
     steps:
       - name: Download verification inputs

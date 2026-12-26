@@ -12,7 +12,17 @@ Open **Settings → Providers → Text generators → Add generator** (stored pe
 - **OpenRouter**: Enter an OpenRouter API key to use any model it serves.
 - **Custom (OpenAI-compatible)**: Enter a base URL (e.g. Ollama at `http://localhost:11434/v1` or LM Studio—`localhost` resolves on the environment's server).
 
+**Instructions for plugins** (optional) are sent only to plugins that ask to use them with this generator. Other text tasks never see them.
+
 Click **Test** beside a model picker to verify the key works, or **Show models** to refresh the catalog. Disabling or removing a generator falls back to the environment's default text generation model.
+
+## Plugin model calls
+
+A plugin's own model calls start off. Turn on each plugin and set its daily limit under **Settings → Labs → Zack → Plugin model use**. A plugin at its limit stops until midnight on the environment's server. A call counts on the day it is sent, and a call that T3 Code stops before sending does not count.
+
+Codex can send a failed call again by itself. T3 Code turns that off for plugin calls, except when your organization limits which model providers Codex may use, when Codex is older than 0.115, or when T3 Code cannot read Codex's settings. A repeated call still counts as one toward the daily limit.
+
+**Pause plugin model use** stops these calls for every plugin and keeps each plugin's setting. It does not stop agent runs that plugins start in threads, and the daily limit does not count them.
 
 ## Limitations
 

@@ -45,10 +45,10 @@ import {
   type RuntimeRequestId,
   type ScheduledTaskId,
   ThreadId,
+  ThreadPolicyRefusal,
   type TurnItemId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
-import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -70,6 +70,9 @@ import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as PolicyApproval from "./PolicyApproval.ts";
+import { childNeedsStop } from "./DelegatedChildStop.ts";
+import type { DelegatedStopScope } from "./PolicyWorkStop.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
@@ -111,6 +114,10 @@ export function withCreationProvenance(
         workflowRun: _workflowRun,
         ...rest
       } = command;
+      return { ...rest, ...provenance };
+    }
+    case "queued-run.edit": {
+      const { senderThreadId: _senderThreadId, linkedSender: _linkedSender, ...rest } = command;
       return { ...rest, ...provenance };
     }
     case "message.dispatch":
@@ -233,6 +240,8 @@ export interface ThreadManagementInterruptInput {
   readonly runId?: RunId;
   /** Target the current restart continuation of the named run. */
   readonly followRestart?: boolean;
+  /** An agent asked for it: a queued message that a person wrote is held, not cancelled. */
+  readonly byAgent?: true;
   readonly reason?: string;
 }
 
@@ -243,6 +252,8 @@ export type ThreadManagementInterruptResult =
       readonly dispatch: Orchestrator.OrchestratorV2DispatchResult;
     }
   | { readonly type: "no_active_run" }
+  /** The queued run stays in the queue, held for the person who wrote its message. */
+  | { readonly type: "held"; readonly run: OrchestrationV2Run }
   | {
       readonly type: "already_terminal";
       readonly run: OrchestrationV2Run & { readonly status: ThreadManagementTerminalRunStatus };
@@ -453,7 +464,7 @@ export interface ThreadManagementServiceShape {
     threadId: ThreadId,
   ) => Effect.Effect<void, LegacyV1ThreadImporter.LegacyV1ThreadImportError>;
   readonly dispatch: (
-    command: OrchestrationV2ServerCommand,
+    command: Orchestrator.DispatchCommand,
   ) => Effect.Effect<
     Orchestrator.OrchestratorV2DispatchResult,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -474,9 +485,18 @@ export interface ThreadManagementServiceShape {
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
+  readonly hasPendingPolicyApproval: Orchestrator.OrchestratorV2["Service"]["hasPendingPolicyApproval"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
   readonly hasUnreadSteer: Orchestrator.OrchestratorV2["Service"]["hasUnreadSteer"];
   readonly awaitActiveSteerDelivery: Orchestrator.OrchestratorV2["Service"]["awaitActiveSteerDelivery"];
+  readonly admitDelegation: Orchestrator.OrchestratorV2["Service"]["admitDelegation"];
+  readonly getScopedThreadPolicy: Orchestrator.OrchestratorV2["Service"]["getScopedThreadPolicy"];
+  readonly rebindThreadPolicy: Orchestrator.OrchestratorV2["Service"]["rebindThreadPolicy"];
+  readonly recoverThreadPolicy: Orchestrator.OrchestratorV2["Service"]["recoverThreadPolicy"];
+  readonly listThreadPolicyApprovals: Orchestrator.OrchestratorV2["Service"]["listThreadPolicyApprovals"];
+  readonly getThreadPolicyApprovalMessage: Orchestrator.OrchestratorV2["Service"]["getThreadPolicyApprovalMessage"];
+  readonly respondThreadPolicyApproval: Orchestrator.OrchestratorV2["Service"]["respondThreadPolicyApproval"];
+  readonly recoverThreadPolicyApproval: Orchestrator.OrchestratorV2["Service"]["recoverThreadPolicyApproval"];
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, Orchestrator.OrchestratorV2Error>;
@@ -610,6 +630,10 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly reason?: string | undefined;
+    readonly scope?: DelegatedStopScope | undefined;
+    readonly onlyCaptured?: true;
+    /** The accepted root Stop when traversing its already captured descendant scope. */
+    readonly stopThreadId?: ThreadId;
   }) => Effect.Effect<
     void,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -658,6 +682,18 @@ function latestRun(
   return projection.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
 }
 
+/** Whether cancelling the queued run held it instead, for the person who wrote its message. */
+export const keptQueued = (
+  { storedEvents }: Pick<Orchestrator.OrchestratorV2DispatchResult, "storedEvents">,
+  runId: RunId,
+) =>
+  storedEvents.some(
+    ({ event }) =>
+      event.type === "run.updated" &&
+      event.payload.id === runId &&
+      event.payload.status === "queued",
+  );
+
 export function latestActiveRun(
   projection: Pick<OrchestrationV2ThreadProjection, "runs">,
 ): OrchestrationV2Run | undefined {
@@ -685,6 +721,7 @@ const SETTLE_AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
+const isThreadPolicyRefusal = Schema.is(ThreadPolicyRefusal);
 
 const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
@@ -1066,7 +1103,7 @@ const make = Effect.gen(function* () {
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
-    });
+    }).pipe(Effect.provideService(PolicyApproval.ProposalsAllowed, false));
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],
       runForMessageId: input.messageId,
@@ -1551,6 +1588,7 @@ const make = Effect.gen(function* () {
         (item) =>
           item.type === "user_message" &&
           (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") &&
+          item.status === "completed" &&
           item.completedAt !== null &&
           !DateTime.isLessThan(DateTime.makeUnsafe(item.completedAt), requestedAt),
       )
@@ -1709,15 +1747,24 @@ const make = Effect.gen(function* () {
         runId: input.runId,
       });
     }
-    if (input.followRestart === true && explicitRun !== undefined) {
+    // A queued run can start before the command takes the thread lock, so the choice between
+    // cancelling and interrupting it is made under that lock.
+    if (
+      explicitRun !== undefined &&
+      (input.followRestart === true || explicitRun.status === "queued")
+    ) {
       const result = yield* orchestrator.interruptRunFollowingRestart({
         type: "run.interrupt",
         threadId: input.threadId,
         commandId: input.commandId,
         runId: explicitRun.id,
         ...(input.reason === undefined ? {} : { reason: input.reason }),
+        ...(input.byAgent === undefined ? {} : { byAgent: input.byAgent }),
       });
       if (result.dispatch !== undefined) {
+        if (keptQueued(result.dispatch, result.run.id)) {
+          return { type: "held", run: result.run } as const;
+        }
         return { type: "interrupt_requested", run: result.run, dispatch: result.dispatch } as const;
       }
       if (!isTerminalRunStatus(result.run.status)) {
@@ -1738,15 +1785,6 @@ const make = Effect.gen(function* () {
           readonly status: ThreadManagementTerminalRunStatus;
         },
       } as const;
-    }
-    if (explicitRun?.status === "queued") {
-      const dispatch = yield* orchestrator.dispatch({
-        type: "queued-run.cancel",
-        commandId: input.commandId,
-        threadId: input.threadId,
-        runId: explicitRun.id,
-      });
-      return { type: "interrupt_requested", run: explicitRun, dispatch } as const;
     }
     const interruptibleRun = latestActiveRun(target);
     if (interruptibleRun === undefined) {
@@ -2123,65 +2161,73 @@ const make = Effect.gen(function* () {
     return { matched, unmatched: input.taskIds.filter((taskId) => !matchedIds.has(taskId)) };
   });
 
-  // Mirrors what Orchestrator's thread.stop would change; a clause missing here leaves that work running.
-  const childNeedsStop = (
-    child: ProjectionRecords<"runs" | "providerThreads" | "turnItems" | "subagents">,
-  ): boolean => {
-    if (child.thread.deletedAt !== null) return false;
-    const latestRun = child.runs.findLast((run) => run.status !== "queued");
-    const hasStoppableRun = child.runs.some(
-      (run) =>
-        run.status === "preparing" ||
-        run.status === "starting" ||
-        run.status === "running" ||
-        run.status === "queued" ||
-        run.delegatedCompletion?.delivery != null,
-    );
-    const hasPendingRecovery =
-      latestRun !== undefined &&
-      (latestRun.status === "cancelled" ||
-        (latestRun.status === "failed" &&
-          (latestRun.restartContinuationOfRunId !== undefined ||
-            child.thread.limitRecovery?.runId !== latestRun.id ||
-            child.thread.limitRecovery.autoResume !== false)));
-    const hasPendingSubagent = child.subagents.some(
-      (task) =>
-        (task.origin === "provider_native" &&
-          task.runId !== null &&
-          isOrchestrationV2WorkActive(task.status)) ||
-        (task.origin === "app_owned" &&
-          (isOrchestrationV2WorkActive(task.status) ||
-            (task.runId !== null &&
-              task.completionDelivery?.state !== "acknowledged" &&
-              task.completionDelivery?.state !== "delivered" &&
-              task.completionDelivery?.state !== "disposed"))),
-    );
-    return (
-      hasStoppableRun ||
-      hasPendingRecovery ||
-      child.thread.limitRecovery?.autoResume === true ||
-      (child.thread.pullRequests ?? []).some((link) => link.watch !== undefined) ||
-      derivePendingBackgroundWork({
-        latestRun,
-        providerThreads: child.providerThreads,
-        turnItems: child.turnItems,
-        activeProviderThreadId: child.thread.activeProviderThreadId,
-        runs: child.runs,
-      }).length > 0 ||
-      child.turnItems.some(
-        (item) => item.type === "link_request" && item.linkStatus === "pending",
-      ) ||
-      hasPendingSubagent
-    );
-  };
-
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
   )(function* (input) {
-    const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
+    if (input.onlyCaptured === true) {
+      const scope = yield* orchestrator.getAcceptedDelegatedStopScope({
+        stopThreadId: input.threadId,
+        commandId: input.commandId,
+      });
+      if (scope === undefined) return;
+      const { onlyCaptured: _onlyCaptured, ...request } = input;
+      return yield* stopDelegatedTasks({ ...request, scope });
+    }
     const failures: Array<
       Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
     > = [];
+    if (input.scope !== undefined && input.stopThreadId === undefined) {
+      // Busy children share one wait, as in the parent's own Stop. The worker retries them soon.
+      const startedAt = yield* Clock.currentTimeMillis;
+      const stop = { stopThreadId: input.threadId, commandId: input.commandId };
+      const withinWait = (
+        end: (lockWaitMs: number) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>,
+      ) =>
+        Clock.currentTimeMillis.pipe(
+          Effect.flatMap((now) =>
+            end(Math.max(0, Orchestrator.STOP_CHILD_LOCK_WAIT_MS - Math.max(0, now - startedAt))),
+          ),
+          Effect.catch((error) => Effect.sync(() => failures.push(error))),
+        );
+      for (const target of input.scope.policyWork)
+        yield* withinWait((lockWaitMs) =>
+          orchestrator.stopPolicyOwnedWork({ ...stop, target, lockWaitMs }),
+        );
+      for (const { threadId } of input.scope.threads)
+        yield* withinWait((lockWaitMs) =>
+          orchestrator.stopPolicyChildRuns({ ...stop, threadId, lockWaitMs }),
+        );
+      // The transaction captured the entire authorized subtree. A retry never
+      // walks newly discovered tasks beneath one of these historical children.
+      for (const captured of input.scope.threads)
+        yield* stopDelegatedTasks({
+          ...input,
+          stopThreadId: input.threadId,
+          threadId: captured.threadId,
+        }).pipe(Effect.catch((error) => Effect.sync(() => failures.push(error))));
+      // A busy target must still be retried even when another target failed for a
+      // different reason; the worker only defers a Stop that reports busy.
+      const busy = failures.find(
+        (error) => isThreadPolicyRefusal(error) && error.reason === "busy",
+      );
+      if (busy !== undefined) return yield* busy;
+      if (failures[0] !== undefined) return yield* failures[0];
+      return;
+    }
+    const records = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
+    const policyChildThreadIds = new Set(
+      records.subagents.flatMap((task) =>
+        task.policyOwnership !== undefined && task.childThreadId !== null
+          ? [task.childThreadId]
+          : [],
+      ),
+    );
+    const subagents = records.subagents.filter(
+      (task) =>
+        task.policyOwnership === undefined &&
+        (task.childThreadId === null || !policyChildThreadIds.has(task.childThreadId)) &&
+        (input.scope === undefined || input.scope.taskIds.includes(task.id)),
+    );
     const activeChildThreadIds = new Set(
       subagents.flatMap((task) =>
         task.origin === "app_owned" &&
@@ -2234,7 +2280,11 @@ const make = Effect.gen(function* () {
       if (stoppedChildThreadIds.has(threadId)) continue;
       stoppedChildThreadIds.add(threadId);
       yield* Effect.gen(function* () {
-        let shouldStop = activeChildThreadIds.has(threadId);
+        const settled =
+          input.scope?.threads.some(
+            (entry) => entry.threadId === threadId && entry.settled === true,
+          ) === true;
+        let shouldStop = !settled && activeChildThreadIds.has(threadId);
         let hasAppOwnedChildren = true;
         if (!shouldStop) {
           const child = yield* orchestrator.getThreadRecords(
@@ -2245,21 +2295,35 @@ const make = Effect.gen(function* () {
               turnItemStatuses: ["pending", "running", "waiting"],
             },
           );
-          shouldStop = childNeedsStop(child);
+          shouldStop = settled
+            ? child.turnItems.length > 0 ||
+              child.providerThreads.some(
+                (thread) => (thread.pendingBackgroundTasks?.length ?? 0) > 0,
+              )
+            : childNeedsStop(child);
           hasAppOwnedChildren = child.subagents.some(
             (childTask) => childTask.origin === "app_owned",
           );
         }
         if (shouldStop) {
-          yield* dispatch({
-            type: "thread.stop",
-            commandId: CommandId.make(`${input.commandId}:stop:${threadId}`),
-            threadId,
-            stopDelegatedTasks: false,
-            ...(input.reason === undefined ? {} : { reason: input.reason }),
-          });
+          if (input.scope !== undefined) {
+            yield* orchestrator.stopCapturedDelegatedThread({
+              stopThreadId: input.stopThreadId ?? input.threadId,
+              commandId: input.commandId,
+              threadId,
+              ...(input.reason === undefined ? {} : { reason: input.reason }),
+            });
+          } else {
+            yield* dispatch({
+              type: "thread.stop",
+              commandId: CommandId.make(`${input.commandId}:stop:${threadId}`),
+              threadId,
+              stopDelegatedTasks: false,
+              ...(input.reason === undefined ? {} : { reason: input.reason }),
+            });
+          }
         }
-        if (hasAppOwnedChildren) {
+        if (hasAppOwnedChildren && input.scope === undefined) {
           yield* stopDelegatedTasks({ threadId, commandId: input.commandId, reason: input.reason });
         }
       }).pipe(
@@ -2358,10 +2422,19 @@ const make = Effect.gen(function* () {
       },
     ),
     getWorkspaceMoveBlocker: orchestrator.getWorkspaceMoveBlocker,
+    hasPendingPolicyApproval: orchestrator.hasPendingPolicyApproval,
     hasUnsettledCheckpointCapture: orchestrator.hasUnsettledCheckpointCapture,
     hasUnreadSteer: orchestrator.hasUnreadSteer,
     awaitActiveSteerDelivery: orchestrator.awaitActiveSteerDelivery,
     getThreadProjection,
+    admitDelegation: orchestrator.admitDelegation,
+    getScopedThreadPolicy: orchestrator.getScopedThreadPolicy,
+    rebindThreadPolicy: orchestrator.rebindThreadPolicy,
+    recoverThreadPolicy: orchestrator.recoverThreadPolicy,
+    listThreadPolicyApprovals: orchestrator.listThreadPolicyApprovals,
+    getThreadPolicyApprovalMessage: orchestrator.getThreadPolicyApprovalMessage,
+    respondThreadPolicyApproval: orchestrator.respondThreadPolicyApproval,
+    recoverThreadPolicyApproval: orchestrator.recoverThreadPolicyApproval,
     getCheckpointContext,
     getThreadSnapshot,
     getThreadTranscript,

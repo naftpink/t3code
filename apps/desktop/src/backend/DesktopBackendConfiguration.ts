@@ -2,7 +2,6 @@ import * as NodeOS from "node:os";
 
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
 import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
-import { PSTACK_SOURCE_ROOT_ENV } from "@t3tools/shared/pstack";
 import {
   DESKTOP_READINESS_CHALLENGE_PARAM,
   DESKTOP_READINESS_PROOF_PATH,
@@ -532,6 +531,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       readonly cliPath: Option.Option<string>;
       readonly shellEnvironmentPrepared: boolean;
       readonly desktopAppUpdate: boolean;
+      readonly heldProviderPlugins: ReadonlySet<string>;
     },
   ): Effect.fn.Return<
     DesktopBackendManager.DesktopBackendStartConfig,
@@ -543,17 +543,25 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
     const backendExposure = yield* serverExposure.backendConfig;
-    const fs = yield* FileSystem.FileSystem;
-    const pstackSourceRoot = environment.path.join(environment.resourcesPath, "pstack");
-    const hasPstackSource =
-      environment.isPackaged &&
-      !environment.isDevelopment &&
-      (yield* fs.stat(pstackSourceRoot).pipe(
-        Effect.map((stat) => stat.type === "Directory"),
-        Effect.orElseSucceed(() => false),
-      ));
-
+    const providerActivation = environment.isDevelopment
+      ? undefined
+      : yield* environment.providerActivation.pipe(
+          Effect.orElseSucceed(() => "unreadable" as const),
+        );
+    const featureActivation = environment.isDevelopment
+      ? undefined
+      : yield* environment.featureActivation.pipe(
+          Effect.orElseSucceed(() => "unreadable" as const),
+        );
     const bootstrap = {
+      ...(environment.packagedPluginDefaults && {
+        packagedPluginDefaults: environment.packagedPluginDefaults,
+      }),
+      ...(providerActivation === undefined ? {} : { providerActivation }),
+      ...(featureActivation === undefined ? {} : { featureActivation }),
+      ...(input.heldProviderPlugins.size === 0
+        ? {}
+        : { heldProviderPlugins: [...input.heldProviderPlugins] }),
       mode: "desktop" as const,
       noBrowser: true,
       port: backendExposure.port,
@@ -592,7 +600,6 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         ELECTRON_RUN_AS_NODE: "1",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
-        [PSTACK_SOURCE_ROOT_ENV]: hasPstackSource ? pstackSourceRoot : undefined,
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
       },
       extendEnv: true,
@@ -901,6 +908,7 @@ export const make = Effect.gen(function* () {
       cliPath,
       shellEnvironmentPrepared,
       desktopAppUpdate: yield* Ref.get(desktopState.canInstallUpdates),
+      heldProviderPlugins: yield* Ref.get(desktopState.heldProviderPlugins),
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopServerExposure.DesktopServerExposure, serverExposure),

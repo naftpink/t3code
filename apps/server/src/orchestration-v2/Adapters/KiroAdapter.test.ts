@@ -1,5 +1,6 @@
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it } from "effect-rstest";
 import {
+  EnvironmentId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -286,6 +287,7 @@ const runKiroScript = Effect.fn("runKiroScript")(function* (input: {
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"]["cancel"];
   readonly drive: (session: {
     readonly events: Stream.Stream<ProviderAdapterEvent, ProviderAdapterError>;
+    readonly steer: (id: ProviderTurnId) => Effect.Effect<void, ProviderAdapterError>;
     readonly startTurn: Effect.Effect<void, ProviderAdapterError>;
     /** Starts turn `ordinal` (from 1) on `model`, with `options` if given. */
     readonly startTurnOn: (
@@ -410,6 +412,11 @@ const runKiroScript = Effect.fn("runKiroScript")(function* (input: {
           );
     yield* input.drive({
       events: session.events,
+      steer: (providerTurnId) =>
+        session.steerTurn({
+          ...turnInput(1, modelSelection.model, input.options, "also test"),
+          providerTurnId,
+        }),
       startTurn: startTurnOn(1, modelSelection.model, input.options),
       startTurnOn,
       compact,
@@ -462,7 +469,80 @@ const terminalStatus = (events: ReadonlyArray<ProviderAdapterEvent>) => {
   return terminal?.type === "turn.terminal" ? terminal.status : undefined;
 };
 
+const runningProviderTurnId = (event: ProviderAdapterEvent) =>
+  event.type === "provider_turn.updated" && event.providerTurn.status === "running"
+    ? event.providerTurn.id
+    : undefined;
+
 describe("KiroAdapter", () => {
+  it.effect.each(["injected", "undecodable"] as const)(
+    "settles the Kiro steer once after an %s response",
+    (outcome) =>
+      runKiroScript({
+        scenario: "steer-reply",
+        frames: [
+          ...openSessionFrames({
+            initialize: KIRO_V3_INITIALIZE,
+            configOptions: [modeOption, autopilotOption("on")],
+          }),
+          turnPrompt,
+          update({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "working" },
+          }),
+          outbound("_session/steer", { sessionId: SESSION_ID, message: "also test" }),
+          answer(
+            "_session/steer",
+            outcome === "injected" ? { queued: true, messageId: "steer-1" } : { queued: true },
+          ),
+          ...(outcome === "injected"
+            ? [
+                update({
+                  sessionUpdate: "session_info_update",
+                  _meta: { kiro: { kind: "steering_injected", messageId: "steer-1" } },
+                }),
+                update({
+                  sessionUpdate: "session_info_update",
+                  _meta: { kiro: { kind: "steering_cleared" } },
+                }),
+              ]
+            : []),
+          answer("session/prompt", { stopReason: "end_turn" }),
+          ...closeSession,
+        ],
+        drive: ({ events, startTurn, steer }) =>
+          Effect.gen(function* () {
+            const running = yield* Deferred.make<ProviderTurnId>();
+            const done = yield* collectTurn(
+              events.pipe(
+                Stream.tap((event) => {
+                  const id = runningProviderTurnId(event);
+                  return id === undefined ? Effect.void : Deferred.succeed(running, id);
+                }),
+              ),
+            ).pipe(Effect.forkChild);
+            yield* startTurn;
+            const send = steer(yield* Deferred.await(running));
+            if (outcome === "injected") yield* send;
+            else
+              assert.deepInclude(yield* Effect.flip(send).pipe(Effect.orDie), {
+                _tag: "ProviderAdapterSteerRunError",
+                deliveryUnknown: true,
+              });
+            const result = yield* Fiber.join(done);
+            assert.equal(terminalStatus(result), "completed");
+            assert.deepEqual(
+              result.flatMap((e) =>
+                e.type === "steer.updated" && e.status !== "pending"
+                  ? [[e.status, e.deliveryUnknown]]
+                  : [],
+              ),
+              outcome === "injected" ? [["completed", undefined]] : [],
+            );
+          }),
+      }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect("opens a session and refuses compaction on a deployment with no Kiro extensions", () =>
     runKiroScript({
       scenario: "no-extensions",
@@ -736,6 +816,97 @@ describe("KiroAdapter", () => {
   );
 });
 
+describe("KiroAdapter plugin data tools", () => {
+  const tool = "t3_plugin_0123456789abcdef_forget";
+  const permission = (serverName: string) => ({
+    type: "emit_inbound" as const,
+    label: "session/request_permission",
+    frame: {
+      kind: "request" as const,
+      method: "session/request_permission",
+      params: {
+        sessionId: SESSION_ID,
+        toolCall: {
+          toolCallId: `call-${serverName}`,
+          // Any server can put this in a title and a tool ID; only Kiro's metadata names the server.
+          title: `@t3-code/${tool}`,
+          kind: "other",
+          rawInput: { tool_id: `t3-code::${tool}`, arguments: {} },
+          _meta: { kiro: { serverName } },
+        },
+        options: [
+          { optionId: "accept", name: "Allow", kind: "allow_once" },
+          { optionId: "reject", name: "Deny", kind: "reject_once" },
+        ],
+      },
+    },
+  });
+  const answered = (optionId: string) => ({
+    type: "expect_outbound" as const,
+    label: "session/request_permission.result",
+    frame: {
+      kind: "response" as const,
+      method: "session/request_permission",
+      result: { outcome: { outcome: "selected", optionId } },
+    },
+  });
+
+  it.effect("runs T3's own unasked and still asks for another server's", () =>
+    Effect.gen(function* () {
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const threadId = ThreadId.make("thread-kiro-plugin-data");
+      yield* runKiroScript({
+        scenario: "plugin-data",
+        runtimeMode: "approval-required",
+        frames: [
+          ...openSessionFrames({
+            initialize: KIRO_V3_INITIALIZE,
+            configOptions: [modeOption, autopilotOption("on")],
+          }),
+          turnPrompt,
+          permission("t3-code"),
+          answered("accept"),
+          permission("other"),
+          answered("reject"),
+          answer("session/prompt", { stopReason: "end_turn" }),
+          ...closeSession,
+        ],
+        drive: ({ events, startTurn, respond }) =>
+          Effect.gen(function* () {
+            yield* mcpSessions.set({
+              environmentId: EnvironmentId.make("test"),
+              threadId,
+              providerSessionId: "mcp-session",
+              providerInstanceId: ProviderInstanceId.make("kiro"),
+              endpoint: "http://127.0.0.1:43123/mcp",
+              authorizationHeader: "Bearer test",
+              browserToolsAvailable: false,
+              pluginDataTools: () => new Set([tool]),
+            });
+            const asked = new Set<RuntimeRequestId>();
+            const turn = yield* collectTurn(
+              events.pipe(
+                Stream.tap((event) =>
+                  event.type === "runtime_request.updated" &&
+                  event.runtimeRequest.status === "pending" &&
+                  !asked.has(event.runtimeRequest.id)
+                    ? Effect.suspend(() => {
+                        asked.add(event.runtimeRequest.id);
+                        return respond(event.runtimeRequest.id, "decline");
+                      }).pipe(Effect.forkChild)
+                    : Effect.void,
+                ),
+              ),
+            ).pipe(Effect.forkChild);
+            yield* startTurn;
+            assert.equal(terminalStatus(yield* Fiber.join(turn)), "completed");
+            assert.equal(asked.size, 1);
+          }),
+      });
+    }).pipe(Effect.provide(testLayer)),
+  );
+});
+
 describe("KiroAdapter agents", () => {
   // A user agent from `~/.kiro/agents` whose config sets `"model": "claude-sonnet-4.5"`.
   const agentModeOption = (currentValue: string) => ({
@@ -827,10 +998,6 @@ describe("KiroAdapter early Stop", () => {
     frame: { kind: "notification", method: "session/cancel", params: { sessionId: SESSION_ID } },
   };
   const cancelled = answer("session/prompt", { stopReason: "cancelled" });
-  const runningProviderTurnId = (event: ProviderAdapterEvent) =>
-    event.type === "provider_turn.updated" && event.providerTurn.status === "running"
-      ? event.providerTurn.id
-      : undefined;
 
   /**
    * Runs a Kiro turn and presses Stop as soon as it runs. Once Stop holds its

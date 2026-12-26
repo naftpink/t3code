@@ -26,7 +26,7 @@ function hostedAppUrl() {
 }
 
 /**
- * Every `import.meta.env.*` value the app reads, for the Rsbuild app build and for Vitest.
+ * Every `import.meta.env.*` value the app reads, for the Rsbuild app build and for Rstest.
  * Only a production build is paired with a packed server, so only it resolves the tagged version.
  */
 export function publicEnvDefine(productionBuild: boolean): Record<string, string> {
@@ -44,6 +44,8 @@ export function publicEnvDefine(productionBuild: boolean): Record<string, string
     VITE_HOSTED_APP_URL: hostedAppUrl(),
     VITE_HOSTED_APP_CHANNEL: hostedAppChannel,
     VITE_T3CODE_PROVIDER_PLUGINS: process.env.T3CODE_PROVIDER_PLUGINS?.trim() || "",
+    VITE_T3CODE_UI_PLUGINS: process.env.T3CODE_UI_PLUGINS?.trim() || "",
+    VITE_T3CODE_FEATURE_PLUGINS: process.env.T3CODE_FEATURE_PLUGINS?.trim() || "",
     T3CODE_DESKTOP_UPDATE_REPOSITORY:
       process.env.T3CODE_DESKTOP_UPDATE_REPOSITORY?.trim() ||
       process.env.GITHUB_REPOSITORY?.trim() ||

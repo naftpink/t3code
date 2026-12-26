@@ -4,7 +4,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it } from "effect-rstest";
 import {
   ChatFileAttachment,
   EnvironmentId,
@@ -39,6 +39,7 @@ import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
   compactDynamicToolOutput,
+  compactT3McpToolOutput,
   htmlRenderFromToolItem,
   previewRecordingIdFromToolItem,
   sentMessageFromToolItem,
@@ -1434,6 +1435,24 @@ describe("AntigravityAdapter html_render pages", () => {
               yield* upd("send-bare-fail", "failed");
               yield* upd("send-bare-fail-sibling", "completed");
 
+              const request = { environmentId: "remote", repository: "acme/app", number: 42 };
+              const result = {
+                host: "github.com",
+                repository: request.repository,
+                number: request.number,
+                url: "https://github.com/acme/app/pull/42",
+              };
+              yield* start("pr-read", "pull_request_read", request);
+              yield* mcpSessions.recordToolResult(
+                threadId,
+                "pull_request_read",
+                request,
+                compactT3McpToolOutput("pull_request_read", result, request)!,
+              );
+              yield* upd("pr-read", "completed", result);
+              yield* start("pr-unpublished", "pull_request_read", request);
+              yield* upd("pr-unpublished", "completed");
+
               yield* start("recording-stop", "preview_recording_stop", {
                 toolSummary: "Stop preview recording",
               });
@@ -1514,6 +1533,7 @@ describe("AntigravityAdapter html_render pages", () => {
           assert.strictEqual(sentMessageFromToolItem(toolOf(turn, id)!), expected, id);
         }
         assert.strictEqual(toolOf(turn1, "send-late-error-sibling")?.output, undefined);
+        assert.strictEqual(toolOf(turn1, "pr-unpublished")!.output, undefined);
         assert.strictEqual(
           previewRecordingIdFromToolItem(toolOf(turn1, "recording-stop")!),
           `${threadId}-rec-1`,
@@ -1763,7 +1783,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           Prompt: "Paint the scooter",
         }),
       );
-      yield* turn.steer("Use opus subagents from now on");
+      const steerId = yield* turn.steer("Use opus subagents from now on");
       assert.equal(agy.controller().cancels(), 0);
       assert.lengthOf(agy.prompts, 2);
       assert.deepEqual(agy.prompts[1]!.prompt, [
@@ -1777,6 +1797,14 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       yield* agy.send(AGY_USAGE);
       yield* agy.releaseSteer;
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.deepEqual(
+        agy.harness
+          .eventsOf("steer.updated")
+          .filter((e) => e.status !== "pending")
+          .map((e) => [e.messageId, e.status, e.deliveryUnknown]),
+        [[steerId, "completed", undefined]],
+      );
+      assert.lengthOf(agy.prompts, 2);
       assert.include(agy.harness.assistantText(turn), "Switching to opus subagents.");
       assert.equal(
         agy.harness
@@ -2045,10 +2073,10 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             nativeItemRef: null,
             parentItemId: null,
             ordinal: 0,
-            status: "completed",
+            status: "pending",
             title: null,
             startedAt: now,
-            completedAt: now,
+            completedAt: null,
             updatedAt: now,
             type: "user_message",
             createdBy: "user",
@@ -2133,7 +2161,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         assert.include(finals, secondSteerAnswer);
         assert.deepStrictEqual(
           steerEvents(agy.harness.events()).filter(([id]) => id === secondSteerId),
-          [],
+          [[secondSteerId, "completed", false]],
         );
       }).pipe(Effect.provide(layerSession)),
     );

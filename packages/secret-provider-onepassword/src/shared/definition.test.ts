@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "effect-rstest";
 
 import { definition } from "./definition.ts";
 
@@ -20,6 +20,7 @@ describe("1Password definition", () => {
       "op://Private/OpenAI",
       "op://Private/OpenAI/credential }} {{ op://Private/B/c",
       "op://Private/OpenAI\n/credential",
+      "op://Private/OpenAI/credential\n",
       `op://Private/OpenAI/${"x".repeat(1024)}`,
     ]) {
       expect(definition.isReference(reference), reference).toBe(false);

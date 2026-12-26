@@ -18,6 +18,7 @@ import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as AgentRequest from "../../../persistence/AgentRequest.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   dispatchFailure,
@@ -29,11 +30,12 @@ import {
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
-import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ToolSearch from "../../../orchestration-v2/ToolSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import { HELD_FOR_PERSON_NOTE } from "../../../orchestration-v2/queuedMessageAuthor.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -201,19 +203,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     Effect.gen(function* () {
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
       const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
-      if (!tasks.some((task) => task.id === input.taskId))
+      const stored = tasks.find((task) => task.id === input.taskId);
+      if (!stored)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message: "The scheduled task was not found.",
         });
-      const { task, threadId } = yield* scheduler
-        .runNow({ id: input.taskId })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
-          ),
-        );
+      const original = yield* AgentRequest.previous;
+      const { task, threadId } = original
+        ? { task: stored, threadId: original.threadId ?? null }
+        : yield* scheduler.runNow({ id: input.taskId }).pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: error.message,
+                }),
+            ),
+          );
       const scope = yield* McpInvocationContext.McpInvocationContext;
       return {
         taskId: task.id,
@@ -483,7 +490,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         switch (input.action) {
           case "edit": {
             const text = yield* required(input.text, "text");
-            const { threads, projection } = yield* readThread(input.threadId);
+            const { threads, projection, caller, scope } = yield* readThread(input.threadId);
             // An agent must not turn a person's queued message into a provider sign-out.
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",
@@ -491,6 +498,14 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               threadId: projection.thread.id,
               runId,
               text,
+              createdBy: "agent",
+              creationSource: "mcp",
+              ...(caller === undefined
+                ? McpInvocationContext.linkedMessageSender(
+                    scope.client,
+                    projection.thread.linkOrigin,
+                  )
+                : { senderThreadId: caller.id }),
             }).pipe(
               Effect.mapError((error) =>
                 error._tag === "EnvironmentAuthorizationError"
@@ -522,12 +537,22 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               targetRunId,
             }));
           }
-          default:
-            return yield* dispatch(input.threadId, (common) => ({
-              ...common,
-              type: "queued-run.cancel",
-              runId,
-            }));
+          default: {
+            const { threads, projection } = yield* readThread(input.threadId);
+            const result = yield* threads
+              .dispatch({
+                type: "queued-run.cancel",
+                commandId: yield* newCommandId(),
+                threadId: projection.thread.id,
+                runId,
+                byAgent: true,
+              })
+              .pipe(Effect.mapError(dispatchFailure));
+            return {
+              sequence: result.sequence,
+              ...(ThreadManagement.keptQueued(result, runId) ? { note: HELD_FOR_PERSON_NOTE } : {}),
+            };
+          }
         }
       }),
     ),

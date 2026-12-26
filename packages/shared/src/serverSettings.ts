@@ -28,6 +28,7 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as RecordUtils from "effect/Record";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
 import { fromLenientJson } from "./schemaJson.ts";
@@ -46,6 +47,36 @@ const ServerObservabilitySettingsJson = fromLenientJson(
 const decodeServerObservabilitySettingsJson = Schema.decodeUnknownOption(
   ServerObservabilitySettingsJson,
 );
+
+const equivalentThreadPolicyDefault = Schema.toEquivalence(
+  ServerSettings.fields.defaultThreadPolicySelection,
+);
+
+/** Whether `next` selects a different policy for future threads anywhere. An absent project override inherits; null selects chat. */
+export function changesThreadPolicyDefaults(
+  current: ServerSettings,
+  next: ServerSettings,
+): boolean {
+  if (
+    !equivalentThreadPolicyDefault(
+      current.defaultThreadPolicySelection,
+      next.defaultThreadPolicySelection,
+    )
+  )
+    return true;
+  const projectIds = new Set([
+    ...RecordUtils.keys(current.projectSettingsOverrides),
+    ...RecordUtils.keys(next.projectSettingsOverrides),
+  ]);
+  for (const projectId of projectIds) {
+    const before = current.projectSettingsOverrides[projectId]?.defaultThreadPolicySelection;
+    const after = next.projectSettingsOverrides[projectId]?.defaultThreadPolicySelection;
+    if (before === undefined || after === undefined) {
+      if (before !== after) return true;
+    } else if (!equivalentThreadPolicyDefault(before, after)) return true;
+  }
+  return false;
+}
 
 export function isModelSelectionProviderEnabled(
   settings: ServerSettings,
@@ -279,9 +310,21 @@ function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: bo
 function mergeProjectSettingsOverridesPatch(
   current: Readonly<Record<string, ProjectSettingsOverrides>>,
   patch: Readonly<Record<string, ProjectSettingsOverrides | null>>,
+  changedKeys: Readonly<Record<string, ReadonlyArray<string>>> = {},
 ): Record<string, ProjectSettingsOverrides> {
   const next = new Map(Object.entries(current));
   for (const [projectId, entry] of Object.entries(patch)) {
+    const changed = Object.hasOwn(changedKeys, projectId) ? changedKeys[projectId] : undefined;
+    if (changed !== undefined) {
+      const kept = Object.entries(current[projectId] ?? {}).filter(
+        ([key]) => !changed.includes(key) || !knownProjectOverrideKeys.has(key),
+      );
+      const saved = Object.entries(pickOverrideKeys(entry ?? undefined, true)).filter(([key]) =>
+        changed.includes(key),
+      );
+      next.set(projectId, Object.fromEntries([...kept, ...saved]));
+      continue;
+    }
     if (entry === null) {
       next.delete(projectId);
       continue;
@@ -422,6 +465,9 @@ export function applyServerSettingsPatch(
     setModelFavorites,
     setModelsHidden,
     setProviderModelOrder,
+    setPluginModelRoles,
+    setPluginModelPreferences,
+    setPluginModelExclusions,
     providerModelPreferences,
     automaticGitFetchInterval,
     providerHealthRefreshInterval,
@@ -432,6 +478,7 @@ export function applyServerSettingsPatch(
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
     secretProviders: secretProvidersPatch,
+    extensionSettings: extensionSettingsPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
@@ -442,6 +489,7 @@ export function applyServerSettingsPatch(
     setAgentMcpServerOff,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
+    projectSettingsOverrideKeys,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
     projectAutoPullOverrides: _legacyAutoPull,
     projectScriptOverrides: _legacyScripts,
@@ -653,10 +701,14 @@ export function applyServerSettingsPatch(
               mergeProjectSettingsOverridesPatch(
                 current.projectSettingsOverrides,
                 projectSettingsOverridesPatch,
+                projectSettingsOverrideKeys,
               ),
             ).filter(([, entry]) => Object.keys(entry).length > 0),
           ),
         }
+      : {}),
+    ...(patch.defaultThreadPolicySelection !== undefined
+      ? { defaultThreadPolicySelection: patch.defaultThreadPolicySelection }
       : {}),
     ...(patch.defaultModelSelection !== undefined
       ? { defaultModelSelection: patch.defaultModelSelection }
@@ -696,6 +748,30 @@ export function applyServerSettingsPatch(
       : {}),
     ...(secretProvidersPatch !== undefined
       ? { secretProviders: mergeSettingsEntries(current.secretProviders, secretProvidersPatch) }
+      : {}),
+    ...(extensionSettingsPatch !== undefined
+      ? {
+          extensionSettings: mergeSettingsEntries(
+            current.extensionSettings,
+            extensionSettingsPatch,
+          ),
+        }
+      : {}),
+    ...(setPluginModelRoles !== undefined
+      ? { pluginModelRoles: mergeSettingsEntries(current.pluginModelRoles, setPluginModelRoles) }
+      : {}),
+    ...(setPluginModelExclusions !== undefined
+      ? {
+          pluginModelExclusions: { ...current.pluginModelExclusions, ...setPluginModelExclusions },
+        }
+      : {}),
+    ...(setPluginModelPreferences !== undefined
+      ? {
+          pluginModelPreferences: {
+            ...current.pluginModelPreferences,
+            ...setPluginModelPreferences,
+          },
+        }
       : {}),
     ...(usagePriceOverridesPatch !== undefined
       ? {

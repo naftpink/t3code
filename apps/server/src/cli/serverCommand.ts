@@ -3,14 +3,17 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import { Command, GlobalFlag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
+import { endOnRequestedRestart } from "../cloud/requestedRestart.ts";
 import { awaitServiceLauncherStop } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { stopOnLauncherLoss } from "../launcherWatch.ts";
+import { PortInUseError } from "../desktopPort.ts";
 import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AutomaticPort from "./automaticPort.ts";
@@ -54,18 +57,27 @@ const runServerCommand = Effect.fnUntraced(function* (
         "Project paths cannot end in whitespace. Rename the folder or start T3 Code from another directory.",
     });
   }
+  const startedByDesktop = config.mode === "desktop" && config.desktopBootstrapToken !== undefined;
+  const server = runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config));
   const run = Effect.raceFirst(
+    // Inside the reclaim, so a restart requested while it runs cannot cut it short.
     DatabaseMaintenance.withReclaimOnExit(
       config,
-      runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
+      startedByDesktop ? endOnRequestedRestart(server) : server,
     ),
     awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
   );
-  if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
+  if (!startedByDesktop) return yield* run;
   return yield* stopOnLauncherLoss(run).pipe(
     Effect.catchTags({
       MigrationError: (cause) =>
         Effect.fail(cause.kind === "BadState" ? new IncompatibleDatabaseError({ cause }) : cause),
+      ServeError: (error) =>
+        Effect.fail(
+          Predicate.hasProperty(error.cause, "code") && error.cause.code === "EADDRINUSE"
+            ? new PortInUseError({ port: config.port })
+            : error,
+        ),
     }),
   );
 });

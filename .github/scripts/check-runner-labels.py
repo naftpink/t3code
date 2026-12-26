@@ -1,16 +1,11 @@
-"""Keep workflow runner selection on hosted pools.
-
-This repository has no self-hosted runners. Pull requests from forks can propose
-workflow changes, and a workflow that selects a private runner would put
-untrusted code on hardware that holds credentials and reaches the internal
-network. Every `runs-on` value must name a standard GitHub-hosted image.
+"""Restrict the MacBook to owner jobs. All other jobs use GitHub-hosted pools.
 
 Two modes:
 
     check-runner-labels.py
         Scan `.github/workflows/*.yml` and fail on `self-hosted` or a
         private-runner label (`linux-runner`, `windows-runner`,
-        `macos-runner`, `bench-*`). Comments are ignored.
+        `macos-runner`, `bench-*`) or an unguarded MacBook. Comments are ignored.
 
     check-runner-labels.py --runner LABEL [--verify-runner LABEL]
         Validate labels passed to a reusable workflow, where the static scan
@@ -33,11 +28,23 @@ HOSTED_LABEL = re.compile(r"^(?:ubuntu-(?:latest|22\.04|24\.04|26\.04)(?:-arm)?|
 # construction; `self-hosted` is GitHub's own selector.
 PRIVATE_LABEL_HINT = ("self-hosted", "-runner")
 
+# Keep this selector together on one line in workflows. The runner also
+# checks the event independently before executing the first step.
+OWNER_MAC = (
+    "github.repository == 'ScriptedAlchemy/t3code' && "
+    "github.actor_id == github.repository_owner_id && "
+    "(github.event_name == 'push' || github.event_name == 'workflow_dispatch' || "
+    "(github.event_name == 'pull_request' && "
+    "github.event.pull_request.user.id == github.repository_owner_id && "
+    "github.event.pull_request.head.repo.full_name == github.repository)) && "
+    "'macbook-pro' || 'macos-latest'"
+)
+
 # What the static scan looks for in workflow text: GitHub's self-hosted
 # selector, the private labels this repository used to have, and the `bench-*`
 # capacity pool. `android-emulator-runner` and other action names do not match.
 FORBIDDEN_REFERENCE = re.compile(
-    r"blacksmith-[a-z0-9.-]+|self-hosted|\b(?:linux|windows|macos)-runner\b|\bbench-[a-z0-9][a-z0-9.-]*"
+    r"(?i:\bmacbook-pro\b)|blacksmith-[a-z0-9.-]+|self-hosted|\b(?:linux|windows|macos)-runner\b|\bbench-[a-z0-9][a-z0-9.-]*"
 )
 
 
@@ -62,7 +69,9 @@ def scan_workflows(workflows_dir=WORKFLOWS_DIR):
     for path in paths:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = strip_comment(line)
-            match = FORBIDDEN_REFERENCE.search(code)
+            # This gh attestation verify flag rejects private runners.
+            code = re.sub(r"(?<!\S)--deny-self-hosted-runners(?=\s|$)", "", code)
+            match = FORBIDDEN_REFERENCE.search(code.replace(OWNER_MAC, ""))
             if match:
                 problems.append(
                     f"{path.name}:{number}: references private runner {match.group(0)!r}: "
@@ -133,7 +142,7 @@ def main(argv=None):
         report(problem)
     if problems:
         return 1
-    print(f"All {checked} name hosted runner pools.")
+    print(f"All {checked} are allowed.")
     return 0
 
 

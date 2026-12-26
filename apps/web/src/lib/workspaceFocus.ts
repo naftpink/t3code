@@ -27,6 +27,7 @@ export interface WorkspaceFocusTarget {
   area: string;
   selector?: string;
   restore?: boolean;
+  reveal?: boolean;
 }
 
 function workspaceArea(element: Element): HTMLElement | null {
@@ -217,7 +218,13 @@ export function createWorkspaceFocusController(doc: Document) {
     }
     return false;
   };
-  const focus = (name: string, restore = true, selector?: string, keepScroll = false) => {
+  const focus = (
+    name: string,
+    restore = true,
+    selector?: string,
+    keepScroll = false,
+    reveal = false,
+  ) => {
     const areas = Array.from(doc.querySelectorAll<HTMLElement>(AREA_SELECTOR)).filter(
       isWorkspaceElementVisible,
     );
@@ -241,6 +248,7 @@ export function createWorkspaceFocusController(doc: Document) {
       const target = area.querySelector<HTMLElement>(selector);
       if (!target || !isWorkspaceElementVisible(target)) return false;
       target.focus({ preventScroll: true });
+      if (reveal && doc.activeElement === target) revealInScrollers(target);
       return doc.activeElement === target;
     }
     return focusArea(area, restore, true, keepScroll);
@@ -372,14 +380,17 @@ export function createWorkspaceFocusController(doc: Document) {
   doc.addEventListener("focusout", recover);
 
   // A request names a destination React has not committed yet, so it retries as the
-  // DOM changes. User input cancels it, and it gives up after two seconds.
+  // DOM changes. User input cancels it, and it gives up after its lifetime,
+  // or with null when its caller cancels it.
   let pending: WorkspaceFocusTarget | undefined;
   let frame = 0;
   let deadline = 0;
   let cancelOnInput = false;
+  let canFocus: (() => boolean) | undefined;
   const observer = new MutationObserver(() => schedule());
   const cancelRequest = () => {
     pending = undefined;
+    canFocus = undefined;
     cancelOnInput = false;
     observer.disconnect();
     cancelAnimationFrame(frame);
@@ -388,12 +399,19 @@ export function createWorkspaceFocusController(doc: Document) {
   const schedule = () => {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
-      if (pending && focus(pending.area, pending.restore, pending.selector)) cancelRequest();
+      if (canFocus && !canFocus()) return cancelRequest();
+      if (pending && focus(pending.area, pending.restore, pending.selector, false, pending.reveal))
+        cancelRequest();
     });
   };
-  const request = (target: WorkspaceFocusTarget) => {
+  const request = (
+    target: WorkspaceFocusTarget,
+    isAvailable?: () => boolean,
+    lifetimeMs: number | null = 2000,
+  ) => {
     cancelRequest();
     pending = target;
+    canFocus = isAvailable;
     // The key or click that made the request may still be propagating.
     queueMicrotask(() => {
       if (pending === target) cancelOnInput = true;
@@ -404,8 +422,11 @@ export function createWorkspaceFocusController(doc: Document) {
       attributes: true,
       attributeFilter: ["inert", "aria-hidden", "data-workspace-unavailable"],
     });
-    deadline = window.setTimeout(cancelRequest, 2000);
+    if (lifetimeMs !== null) deadline = window.setTimeout(cancelRequest, lifetimeMs);
     schedule();
+    return () => {
+      if (pending === target) cancelRequest();
+    };
   };
   const onUserInput = () => {
     if (cancelOnInput) cancelRequest();
@@ -489,9 +510,14 @@ export function moveWorkspaceFocus(direction: 1 | -1, fromArea?: string, doc?: D
 }
 
 /** Explicit user actions request focus after React has committed the destination. */
-export function requestWorkspaceFocus(target: WorkspaceFocusTarget, doc?: Document) {
+export function requestWorkspaceFocus(
+  target: WorkspaceFocusTarget,
+  doc?: Document,
+  isAvailable?: () => boolean,
+  lifetimeMs?: number | null,
+) {
   focusRequestVersion++;
-  controllerOf(doc)?.request(target);
+  return controllerOf(doc)?.request(target, isAvailable, lifetimeMs);
 }
 
 export function requestWorkspaceContentFocus(doc?: Document) {

@@ -2588,6 +2588,8 @@
     " men inte ändra deras inställningar."
   ],
   "192c9355c404e1c1": "Konfigurera en leverantör med inloggning i appen under Inställningar på webben eller skrivbordet.",
+  "939fb3a63e144fe3": "Direkt",
+  "68f1c6fce251985a": "Anslutning",
   "2c11d08fee52b9e3": "Kunde inte läsa inloggningsstatusen.",
   "caa7d94f4b91f896": "Kunde inte uppdatera leverantörsinloggningen.",
   "87db335d17f1a59a": "Söker efter inloggningsmetoder…",
@@ -2796,6 +2798,7 @@
   "2766377be360c044": "Kunde inte spara inställningarna",
   "1a4a8e845b1c3a17": "Välj ett projekt med en utcheckning i en ansluten miljö.",
   "fcfd9931dae568c4": "Anslut en miljö för att ändra dess inställningar.",
+  "bd08a6cf3676f163": "Standardtrådtyp",
   "7baeba88b961ec4c": "Inställning för hela miljön. Välj Alla projekt för att ändra den.",
   "5f4e3704eb9ccb53": [
     "Den här anslutningen kan visa inställningarna för ",
@@ -3464,6 +3467,7 @@
   "d541200967925ba0": "Inte startad",
   "9ce481a7fc9fd402": "Starta ett till skal för den här tråden",
   "22aa380db6f12f31": "Spara säkert",
+  "985c46316bd863b9": "Godkänn ifyllning",
   "3dc0cbed875782b8": "Värde",
   "334d39ccc4da3883": "Ange värden säkert",
   "60bdf5a1798475b3": "Ange säkert",
@@ -3658,10 +3662,12 @@
   "509a461bc24d0107": "Bilagor",
   "7ac271fd763812bc": "Köat meddelande",
   "202218c66cf95127": "Skickat av T3 Code",
+  "c7bdacf87cd50321": "Väntar på att dess begäran ska starta",
   "79dc8f0e03d92a29": "Redigeras",
   "a4a5a4c55a65e00d": ["Åtgärder för köat meddelande ", ["number"]],
   "30acc752519ca54c": "Skicka nu",
   "d6b87a22ba495d54": "Redigera",
+  "468b5a742d557f4e": "Öppna begäran",
   "7e1dfa006cfc266b": "Ta bort",
   "9ebb6f7648b9bd30": "Köade",
   "a796b45c2e893fdf": [
@@ -3780,6 +3786,19 @@
     ["usage"],
     " medan den här datorn är överbelastad. Att stoppa den hjälper resten."
   ],
+  "46012aa515c65329": "Meddelandet är tillbaka i inmatningsfältet.",
+  "fae87e8256f924cf": "Meddelandet kunde inte läggas tillbaka.",
+  "8926cd2b89fd6a50": "Kontrollera status",
+  "33747ce479f9f30c": "Skicka svaret igen",
+  "b3b64259d6648e1d": "Avslå",
+  "c5dfd9f801d36d0f": "Meddelandet kunde inte läsas in.",
+  "ae0e864ae660cfc2": "Lägg tillbaka i inmatningsfältet",
+  "9100a11cdb76a1c1": "Policyändringen avvisades.",
+  "88c02644ff20fa45": "Trådens policy är inte tillgänglig. Det går inte att skicka meddelanden förrän tråden använder en policy som går att ladda. Återställ den inbyggda chattpolicyn för att fortsätta.",
+  "955f4d2c69285351": "Återställningen av policyn väntar på bekräftelse",
+  "65ba74bfdd717d81": "Efter återställningen kan meddelanden som väntar på godkännande inte längre godkännas, men du kan lägga tillbaka dem i inmatningsfältet.",
+  "e833de60096162c8": "Återställ till chattpolicyn",
+  "d26f26807ad6c638": "Försök återställa policyn igen",
   "3d6039f3e56f6448": "Väntar på värdens status",
   "3b9a568cd929340c": [
     [
@@ -3994,6 +4013,7 @@
   "e83195b8efce45d6": "Sidochatten är inte längre tillgänglig.",
   "9f2c6d51d49ab51c": "Kunde inte ange sidochattens behörighetsläge.",
   "ca4a81232e0343af": "Kunde inte skicka sidochattens meddelande.",
+  "b92250a512ed4ca2": "Gör plats för meddelandets bilagor i inmatningsfältet och försök sedan igen.",
   "f79e35cb72c72980": "Köa",
   "106be1e8dc6f2be8": "Styr om",
   "c09ec4b564598a2f": "Starta om",
@@ -4920,14 +4940,57 @@
     ["number"],
     " behöver en sökväg under body, headers eller query och ett värde."
   ],
+  "87d318b2e20006b7": "Skickas till webbplatsen",
   "56bee13ecd65205d": "Lagras säkert, visas aldrig för agenten",
   "ae5217891f33d8de": "Agentåtkomst i 24 h",
   "e2e8254c030c566c": "Dolt för agenten",
+  "49b211568dc2cce6": "Fyller i fältet en gång och skickar inte formuläret. Därefter kan webbplatsen och agenten läsa värdet.",
   "8e204ff0a93b163a": "Hålls utanför chatten, i en privat fil som den här agentens kommandon kan läsa i 24 timmar",
   "a378af4be3c2c500": "Hålls utanför chatten, i privata filer som den här agentens kommandon kan läsa i 24 timmar",
+  "72c6b7436463f88a": "Webbplats",
+  "c5b4a12203e1c253": "Fält",
   "a5d0450a81e31cfa": "Klistra in hemligheten",
   "5b9acf8a434c232e": "Sparad säkert och hålls privat",
+  "a731337cdb37db50": "Godkänt för en ifyllning i webbläsaren",
+  "00a4005ffdca4a10": "Använt av agenten",
+  "529c1788b5185f6f": "Utgått. Be om en ny",
+  "5481e7b1e73f1dc7": "Tiden för den här ifyllningen i webbläsaren gick ut. Agenten kan be igen",
+  "a21e711d7c0fed69": "Återkallad. Be om en ny",
+  "d8b429358eefa095": "Sidan eller begäran har ändrats. Agenten kan be igen",
   "383ec0d25615ca90": ["Använd en 1Password-referens som ", ["example"], "."],
+  "5fb4815acc6947ae": "Konto",
+  "8da03f673567b074": [
+    "Kontots kortnamn, inloggningsadressen utan ",
+    ["scheme"],
+    " eller id:t som ",
+    ["command"],
+    " visar."
+  ],
+  "5f6aaaac8ca19fe2": "Ange en giltig hemlighetsreferens.",
+  "0bad5203c9c01952": [["machine"], " kunde inte läsa sina inställningar"],
+  "4b2d18a03a38f7fd": [["machine"], " använder standardinställningar"],
+  "6f0730c4161a1a4f": [
+    "T3 Code kunde inte läsa ",
+    ["file"],
+    ". Kontrollera på ",
+    ["machine"],
+    " att filen går att öppna. Tills dess kan du inte spara inställningar. T3 Code har inte ändrat filen."
+  ],
+  "a18348be4ab2c6de": [
+    ["file"],
+    " avvisades eftersom det inte är ett giltigt JSON-objekt. Rätta filen på ",
+    ["machine"],
+    ". Tills dess kan du inte spara inställningar. T3 Code har inte ändrat filen."
+  ],
+  "494a6e7240dd6602": [
+    ["file"],
+    " avvisades eftersom ",
+    ["setting"],
+    " inte är giltig. Rätta inställningen på ",
+    ["machine"],
+    ". Tills dess kan du inte spara inställningar. T3 Code har inte ändrat filen."
+  ],
+  "a8e62e8f4041ba11": "Sidan ändrades eller så gick tiden ut, så inget fylldes i. Agenten kan be igen.",
   "6e0ac92f285866e9": ["Inte tillgängligt på den här servern: ", ["hint"]],
   "a033a865a7861bfe": ["Autentiserad som ", ["account"], " · ", ["detail"]],
   "c0012a8eed24d513": ["Autentiserad som ", ["account"]],
@@ -7397,12 +7460,64 @@
   "52e0f2acd8eefc92": "Bifogad bild",
   "a9406cb603a18154": "Bifogade bilder",
   "d18a37db2d462005": ["Fil: ", ["name"]],
+  "7e964d0182e4a227": "Anslut en miljö för att se dess insticksprogram.",
+  "2c67898d16ecc40a": [
+    "De här inställningarna begränsar inte insticksprogram på ",
+    ["environments"],
+    ". Uppdatera T3 Code där för att använda dem."
+  ],
+  "b1ed4d4af0ef8fc9": "Inget insticksprogram i dina anslutna miljöer anropar en modell i bakgrunden.",
+  "178859c4efb64c1b": "Pausat med reglaget ovan.",
+  "fcf3cfbe481eecd2": ["Pausat på ", ["environments"], "."],
+  "ea2b33276d923e40": [["calls"], " av ", ["limit"], " anrop i dag. Stoppat till midnatt."],
+  "4f2e365adce4d421": [
+    ["calls"],
+    " av ",
+    ["limit"],
+    " anrop i dag, ",
+    ["tokens"],
+    " token. Stoppat till midnatt."
+  ],
+  "3df8676828a75095": [["calls"], " av ", ["limit"], " anrop i dag"],
+  "4e0ca1147e8feddc": [["calls"], " av ", ["limit"], " anrop i dag, ", ["tokens"], " token"],
   "9de35f14a75f98a8": "Du har kontrollen",
   "643c9b87c32198a6": "Agenten har kontrollen",
   "d7e20b83b8345d80": "En annan tittare har kontrollen",
   "19dd7c79d1e9f4bd": "Tittar",
   "92e9afbfdc86045e": "Värden för den här servern blockerar sandlådan som dess webbläsare körs i. Kör det här en gång på värden och försök sedan igen:",
   "edb75d060a9d1e01": "Värden för den här servern saknar bibliotek som dess webbläsare behöver. Kör det här en gång på värden och försök sedan igen:",
+  "496fc9e4772e4714": "Kodsökning är inte tillgänglig på den här servern.",
+  "3e1749a1f67076a5": [
+    "Kodsökningen med ",
+    ["plugin"],
+    " tog för lång tid. Prova en snävare sökning."
+  ],
+  "5b0c76b51989d46e": [
+    "Kodsökningen med ",
+    ["plugin"],
+    " hittade för mycket för ett enda svar. Prova en snävare sökning."
+  ],
+  "983ddeb944ea0008": [
+    "Kodsökning kräver ",
+    ["plugin"],
+    ". Installera det på den här servern, slå på ”Kodsökning i utkast och trådar” för det i Inställningar → Plugins på webben eller datorn och starta sedan om servern."
+  ],
+  "c07746aecd121e8b": [
+    "Den här servern är inställd på att söka i kod med ",
+    ["plugin"],
+    ", som inte körs. Det kan vara inaktiverat."
+  ],
+  "c1942b196a7371d2": [
+    "Den här servern är inställd på att söka i kod med ",
+    ["plugin"],
+    ", som inte stöder kodsökning."
+  ],
+  "394cfc05f613bb47": [
+    "Kodsökningen med ",
+    ["plugin"],
+    " kan inte läsa den här tråden. Den kan vara arkiverad."
+  ],
+  "6125e4b7ccabf199": ["Kodsökningen med ", ["plugin"], " misslyckades."],
   "ced6b5dc74e91b82": "Reläet returnerade status för en annan miljö.",
   "283d4534fc9560c4": "Reläet returnerade status för en annan miljöslutpunkt.",
   "5363258747067212": "Reläet returnerade en beskrivning för en annan miljö.",
@@ -7824,9 +7939,19 @@
   "d4c2ae84e841347e": ["Det här tar bort ", ["count"], " grupperade projektposter."],
   "883dcb0264d65bf1": "De trådarna och eventuella arkiverade trådar tas bort från T3 Code. Leverantörssessioner behålls.",
   "f8991a490732b907": "Eventuella arkiverade trådar tas bort från T3 Code. Leverantörssessioner behålls.",
-  "bebcd316dae945d9": "Det här tar bara bort projektposterna, inte filerna på disken.",
+  "f0f93e6377406b2d": "Data som insticksprogram har sparat för det här projektet tas också bort. Filer på disken behålls.",
+  "4fa595c89e45eb46": "Data som insticksprogram har sparat för den här utcheckningen tas också bort. Filer på disken behålls.",
   "35dbd4fa0d95b57e": "Andra poster i det här grupperade projektet påverkas inte.",
   "0e54bead1984a4c7": "Den här åtgärden kan inte ångras.",
+  "59cc440ad0fe73ac": [
+    "Plugins kan inte läsa ",
+    ["path"],
+    ". Dess .git pekar på ett repository som inte anger den här mappen. Om du har flyttat ett worktree kör du ",
+    ["repair"],
+    " i mappen. Om Git-katalogen finns någon annanstans anger du mappen i ",
+    ["setting"],
+    "."
+  ],
   "fc2ffe5f298d89fa": "Den här miljösessionen är inte längre giltig (invalid_credential). Uppdatera sidan eller avsluta och öppna T3 Code igen.",
   "f35ed412353e4761": "Miljön svarade inte på PR-begäran.",
   "fbd8f6c6e68baa18": "Miljön togs bort.",
@@ -7889,6 +8014,8 @@
     " igen."
   ],
   "bea831d808c58a30": "Serveruppdateringen misslyckades:",
+  "4984b069e93dc2f7": "Servern svarade inte, så den startades inte om.",
+  "c75197998c328a75": "Servern har inte kommit tillbaka. Kontrollera T3 Code på den datorn.",
   "806f44c2bf6a1aa6": "T3 Code-verktyg",
   "4794fd5ae2302a97": ["Alltid tillåtna: ", ["count"]],
   "7d58eea9b7b3617b": "Kunde inte synkronisera miljöns data.",
@@ -7961,6 +8088,31 @@
   "a9085ba0260e7e7b": "Slutförd",
   "8faa4d870b9d92cd": "Avbruten",
   "50961c67ff831d25": "Avbruten",
+  "e0d88cd2b1394a36": "Inte längre tillgänglig",
+  "b807e170981d616a": "Öppna den ursprungliga tråden för att svara.",
+  "48e82534e6f6302b": "Inget sparat svar hittades. Skicka svaret igen eller kontrollera statusen på nytt.",
+  "09dd3187126d4915": "Svaret kan ha sparats. Kontrollera statusen innan du svarar igen.",
+  "35d467ce9a3ccdbe": "Sparar svar…",
+  "5fa3e146fc9bf087": "Den här anslutningen kan inte godkänna eller avslå begäran.",
+  "be748ff005091ead": "Svaret accepterades inte. Begäran kan ha ändrats.",
+  "0a4087a49999bc9d": "Inbyggd chatt",
+  "a7cf1b9a8ae7570b": "Startar nya trådar som vanliga chattar.",
+  "e924b08b4c9577cc": "Distributionens standard",
+  "245d86d821ce389b": [
+    "Distributionens standard kan inte köras på ",
+    ["environments"],
+    ". Nya trådar som använder den nekas där."
+  ],
+  "f4e0ab0625ab5237": [
+    "Ingen standard från distributionen är deklarerad på ",
+    ["environments"],
+    ". Nya trådar som använder den nekas där."
+  ],
+  "c16414475330f80b": [
+    "Det är inte känt om någon standard från distributionen är deklarerad på ",
+    ["environments"],
+    "."
+  ],
   "ca61934875e62c42": "Startar",
   "4124c529476df32b": [["label"], " ", ["elapsed"]],
   "afb937fdab286709": [["label"], " på ", ["elapsed"]],
@@ -10001,6 +10153,8 @@
   "2f7cc468e7ae06d8": ["Ändrade ", ["fileName"]],
   "d4471bc42477dbff": "Sökte på webben",
   "9e804a6f336ca577": "Godkännande begärt",
+  "b18e3e588eda37c4": "Godkänd",
+  "3b920b9d4a91546f": "Utgången",
   "07f0df035a3cea89": "Input begärd",
   "8ddb4a77c3d05bb4": "Kontrollpunkt sparad",
   "e2927f34730718d0": "Avbrott begärt",
@@ -10053,6 +10207,8 @@
   "2f203d694df1d443": "Uppdatera servern och styra miljöns processer.",
   "3784848cc2c6116c": "Styra förhandsvisningar",
   "51010804cdb18f40": "Öppna förhandsvisningar i webbläsaren och vara värd för webbläsarautomatisering.",
+  "a88ededddc0b66f2": "Styra inbyggda förhandsvisningar",
+  "e6a947490a83a852": "Klicka i inbyggda appfönster som en agent nyss har observerat.",
   "ea63f60d442e9f7b": "Visa diagnostik och användning",
   "3643c52a8a8c82e8": "Läsa processdiagnostik, resurshistorik och användningstotaler.",
   "3be8820e21d6191e": "Visa terminaler",
@@ -10461,6 +10617,9 @@
   "8bac05ba4a2e72e0": ["Kunde inte migrera den lokala anslutningskatalogen: ", ["cause"]],
   "fae7a198c6fa085d": ["Kunde inte läsa in den mobila enhetsidentiteten: ", ["cause"]],
   "4a7775ae5fe46d1b": [["feature"], "-miljöer är bara tillgängliga i skrivbordsappen."],
+  "7d5e182467672d61": "Tillägg",
+  "a4dc6bddfaac15ca": "Tillägget är inte tillgängligt",
+  "bc5adc79bb8fc653": "Det här tillägget kan inte köras på den här enheten. Din sparade vy behålls.",
   "8d312dd412580772": "Återanslut till den här miljön och försök igen.",
   "5cc512fd5cc02f57": "Den lokala filen är inte tillgänglig.",
   "42c2b330d1501e1d": "Bilagan är inte tillgänglig.",
@@ -10503,6 +10662,8 @@
   ],
   "691c08f08800a319": "Leverantören är inte tillåten",
   "7f6dda27bd0ba283": [["message"], " Välj en annan modell."],
+  "57cd4c3d3a5351c0": "Leverantörsanslutning",
+  "1e0d054bedd42ec0": "Välj en tillgänglig anslutning eller återgå till Direkt.",
   "06e3ce911dc8cc02": "Modellen är avstängd för det här projektet",
   "daa3a3fe99993cdb": "Slå på den igen från webben eller skrivbordet, eller välj en annan modell.",
   "95893f3af79e8bf9": ["Modellen för ", ["provider"], " är inte tillgänglig"],
@@ -10957,8 +11118,8 @@
     " för att spara det."
   ],
   "bec1ad1f8e0c8823": "Din redigering finns kvar i inmatningsfältet.",
-  "6523120a122f473a": "För mycket kontext",
   "13e193600720c760": "Sidochatten startades inte",
+  "81a6721028d4c921": "Put /side at the start of a line to ask privately, or remove it to send this to the main thread.",
   "41eefa9664feb838": "Ställ en sidofråga",
   "a2d531704cf91055": ["Skriv frågan efter ", ["command"], " och skicka den sedan."],
   "52149553c01146a9": ["Starta en ", ["provider"], "-tråd först"],
@@ -11899,6 +12060,12 @@
   ],
   "97dc8d17b7903d75": "Uppdatera",
   "29ae57a173db626e": "Ingen nyare version är tillgänglig än.",
+  "9deae3f5c9da2159": "Insticksprogrammens modellanvändning",
+  "9c2d7fd66238aff3": "Insticksprogram anropar modeller på egen hand bara när du slår på dem här. Agentkörningar som de startar i trådar pausas, begränsas eller räknas inte.",
+  "c1f16e44f347c24e": "Pausa insticksprogrammens modellanvändning",
+  "be39c667fb67ae87": "Stoppar alla insticksprograms egna modellanrop. Trådtitlar, commitmeddelanden och T3 Codes övriga textgenerering fortsätter.",
+  "53d8068d70f65a9a": "Anropa en modell i bakgrunden",
+  "cf9c7762c7a980e2": "Daglig anropsgräns",
   "4e75e24839ff0af8": ["Ta bort ", ["name"], " från projektet"],
   "37e80263a4e725ab": "Ta bort",
   "fb3e47fd490abb12": "Rensa trådsökningen",
@@ -11997,8 +12164,8 @@
   "ae211d5b43d0bd29": "Döljer projektet i projektväljare. Trådar och filer behålls.",
   "fbc4eeaff3065c7c": "Fara",
   "728196a992e71c49": "Ta bort projektet överallt",
-  "d58cd2a76b084587": "Tar bort den valda datorns utcheckningsposter och deras trådar. Andra datorer och filer på disken berörs inte.",
-  "d99a4e78be52f928": [
+  "8e3202fe7fcf0f16": "Tar bort den valda datorns utcheckningsposter, deras trådar och data som insticksprogram har sparat. Andra datorer och filer på disken berörs inte.",
+  "3d2a662cee63d649": [
     [
       "count",
       "plural",
@@ -12006,17 +12173,17 @@
         "one": [
           "Tar bort ",
           ["count"],
-          " utcheckningspost och dess trådar på alla datorer. Filer på disken berörs inte."
+          " utcheckningspost, dess trådar och data som insticksprogram har sparat på alla datorer. Filer på disken berörs inte."
         ],
         "other": [
           "Tar bort alla ",
           ["count"],
-          " utcheckningsposter och deras trådar på alla datorer. Filer på disken berörs inte."
+          " utcheckningsposter, deras trådar och data som insticksprogram har sparat på alla datorer. Filer på disken berörs inte."
         ]
       }
     ]
   ],
-  "d179fae673996bf1": "Tar bort projektposten och dess trådar. Filer på disken berörs inte.",
+  "e02c97ba72a92cc5": "Tar bort projektposten, dess trådar och data som insticksprogram har sparat. Filer på disken berörs inte.",
   "f6847180c0cc3391": ["Ta bort utcheckningen ", ["path"]],
   "82c158f932fbb0db": "Välj ett projekt med filtret ovan för att hantera dess namn, utcheckningar och borttagning.",
   "fa38c677c3af4f00": "Projektet har ingen utcheckning i de valda anslutna miljöerna. Ändra filtret ovan.",
@@ -12692,6 +12859,8 @@
   "195408eb265c7db4": "Stäng filer",
   "895fa5806e9d7771": ["Ljud · ", ["size"]],
   "b25c8e5689b78802": "Ljud",
+  "c7b7ceb884664b8e": "Meddelandet har en bilaga som inte kan återställas.",
+  "0b183e0210f2132e": ["Kunde inte återställa bilagan: ", ["name"]],
   "86fd51626c947328": "Pausa ljudet",
   "8f9d7e25b9257659": "Försök spela ljudet igen",
   "7304ce075cc49112": "Spela upp ljudet",
@@ -12702,6 +12871,7 @@
   "5576fbfe6ee82d77": "Läser in trådar…",
   "234faf7d865dd9e7": "Kunde inte söka i trådmeddelanden",
   "de4527462589ccca": ["Inga trådar i ", ["project"]],
+  "14d32d0496a2f21e": "Trådens policy är inte tillgänglig. Det går inte att skicka meddelanden förrän tråden använder en policy som går att ladda. Återställ den inbyggda chattpolicyn för att fortsätta.",
   "660cc8dae49b790d": "Kunde inte skicka köat meddelande",
   "5d10a3131a8d5949": "Automatisering",
   "4fb2612d7b539d95": "Kunde inte återuppta kön",
@@ -12709,6 +12879,7 @@
   "b5e9dcc6e500bf20": ["Skicka nu, köat meddelande ", ["number"]],
   "2ef0a0cae25e2ffd": "Kön är pausad",
   "62180f6d3648fd2f": "Inga meddelanden väntar i kön.",
+  "8bd12751df232018": "Väntar på att dess begäran ska starta",
   "d506b798402041ab": "Skicka nu",
   "93588122692ad0be": "Öppnar tråden…",
   "9950fe1527269349": "Miljön är inte tillagd",
@@ -13181,6 +13352,7 @@
   "af3f008d527296eb": "Stoppa röstinmatning",
   "90a904efa41ed1d8": "Öppna mikrofoninställningar",
   "7b24d6356be51736": "Starta diktering",
+  "290f5c80b4627e65": "En del av kontexten är inte tillgänglig. Ta bort den från utkastet och försök igen.",
   "6cd19936ba9f9f89": "Försök diktera igen",
   "136e886dfbe5951a": "Röstinspelaren är inte redo. Försök igen.",
   "8aa3e3ac3bbc5255": "Uppdatera T3 Code för att transkribera i en miljö.",
@@ -14351,6 +14523,8 @@
   "6d9e35f578d63286": "User",
   "9e7efc7aa9e65225": "Assistant",
   "15166c1be00d83be": "Unavailable",
+  "d8798672f3fb2cf2": ["Använder adress ", ["number"], ". Modeller: ", ["count"]],
+  "b413ee25ac506f75": "Det gick inte att spara anslutningen.",
   "19b5de43dfdebc14": "Tool",
   "1c8d815da2ff7a15": ["Summary ", ["id"]],
   "062c8ac9b4b2c90f": [
@@ -14368,39 +14542,34 @@
   "7c82dba452a1d6f1": "Instruction following",
   "bc4190bde6b39405": "Verification",
   "0cd2327b7cf6998a": "Not established",
-  "521c92ef83482a52": "A newer index is being built.",
-  "ab6cc6a1c83887e5": "The last refresh failed, so this index is still answering.",
-  "c13dad6885476eb9": "Indexing",
-  "9f1fab830b8eb777": "Building the first index for this checkout.",
-  "3d5cb9b068122034": "Index failed",
-  "1252cd03e0cf0689": "Building the first index for this checkout failed. The next code query tries again.",
-  "406d82a67b42005b": "This server does not report index freshness.",
-  "89c76f4859fe07a7": ["Index generation ", ["generation"], " matches the checkout."],
+  "c13dad6885476eb9": "Indexerar",
+  "406d82a67b42005b": "Den här servern rapporterar inte hur aktuellt indexet är.",
+  "89c76f4859fe07a7": ["Indexgeneration ", ["generation"], " matchar utcheckningen."],
   "badcd39a1362e33d": [
-    "Index generation ",
+    "Indexgeneration ",
     ["generation"],
-    " matches the checkout at ",
+    " matchar utcheckningen vid ",
     ["commit"],
     "."
   ],
-  "19f5400af7eb10ec": "Partial",
-  "e0a0874f6d657a14": "Some files are not indexed or references are unresolved. Results may be missing.",
-  "71ff7d1b68d17886": ["Stale @", ["commit"]],
-  "7a3ecdbd47bd6023": "Stale",
-  "7f9c748b8a66b0a0": [
+  "19f5400af7eb10ec": "Delvis",
+  "e0a0874f6d657a14": "Vissa filer är inte indexerade eller har olösta referenser. Resultat kan saknas.",
+  "71ff7d1b68d17886": ["Inaktuellt @", ["commit"]],
+  "7a3ecdbd47bd6023": "Inaktuellt",
+  "3648ee7291579e08": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " file has changed since indexing."],
-        "other": [["count"], " files have changed since indexing."]
+        "one": [["count"], " fil har ändrats sedan indexeringen."],
+        "other": [["count"], " filer har ändrats sedan indexeringen."]
       }
     ],
-    " Code queries refresh the index, and so do agent turns while automatic indexing is on."
+    " Nästa kodfråga uppdaterar indexet."
   ],
-  "85af5a165188d20b": "Another code query is indexing this checkout.",
-  "602895fa8be50fe2": "Not indexed",
-  "d23f60ac53510265": "This checkout has not been indexed yet. The first code query indexes it.",
+  "85af5a165188d20b": "En annan kodfråga indexerar den här utcheckningen.",
+  "602895fa8be50fe2": "Inte indexerat",
+  "d23f60ac53510265": "Den här utcheckningen har inte indexerats än. Den första kodfrågan indexerar den.",
   "d104c721d225d850": "Optional knowledge recall failed; historical evidence was omitted.",
   "d3669889afb408b6": "Delivery to the provider was not confirmed.",
   "0e275ea7488176f6": "This turn was not sent to the provider.",
@@ -14524,7 +14693,6 @@
       }
     ]
   ],
-  "5e748843b7ef82f7": "CLI proxy",
   "18ade595c88e8fc6": "Conversation summaries",
   "ac5d49f80442fba6": ["Not sent: ", ["reason"]],
   "12e7b54837cb5e5e": "As sent",
@@ -14828,24 +14996,6 @@
   "f93fc8edaa39ffbb": "No visible threads",
   "0433a8cb9c33e32d": "Turn off Hide offline environments in Settings → Labs → Zack settings, or choose another filter.",
   "4eb3f082ddc511a6": "Online environments",
-  "de81b8671a92ef15": [
-    "Addresses are reached from ",
-    ["environment"],
-    ", so localhost means that machine. The key is the proxy's client key."
-  ],
-  "d748a857ce4268a1": "Proxy addresses",
-  "cd5be9b928f4693d": "Client API key",
-  "a28d65f418772dde": "Saved. Enter a new key to replace it",
-  "5abd033862230d33": "Client key saved",
-  "dccb493a06edf821": "No client key set",
-  "c3f7f61a529d13ed": "Add CLI proxy",
-  "6ed6c09310ea5871": "Send Claude and Codex model requests through a proxy you run.",
-  "ef3f21210987bcf0": "Remove CLI proxy",
-  "101db6e8758a3181": "Remove the CLI proxy?",
-  "88bf835c1de10c22": "Instances set to use it cannot run until you turn the switch off for them.",
-  "641a68660236a4ec": "Could not update the CLI proxy switch.",
-  "d2de1ec6c4fa83e1": "Use CLI proxy",
-  "07fb6caa498ef768": "Send this instance's model requests through the CLI proxy.",
   "d0f838463ffc7301": "Could not save model evaluations",
   "3c9a1695e2c451da": "Use text generation model",
   "47d25f7c237b998d": ["Model evaluations · ", ["environment"]],
@@ -14928,7 +15078,7 @@
   "01abb29a31d9a92b": "When a Codex thread's context reaches the limit, continue in a fresh conversation built from summaries and the newest messages. Needs summaries.",
   "60493c31e2a8039c": ["Above ", ["count"], " tokens"],
   "1ffdf863970808a6": "LCM: external history",
-  "badf102c8f664ec5": "Offer Lauren Tan's pstack workflows as skills in every provider. Run $pstack:setup-pstack once to choose models.",
+  "99a992f94b07cabe": "Erbjuder pstack-pluginets arbetsflöden som skills hos alla leverantörer. Installera pstack och välj dess modeller i Inställningar → Plugins på webben eller datorn.",
   "bfc709fe24d24e25": "Skills library",
   "ea50d5b1a0a37d61": "Share skills across providers and accounts. Off restores separate skill folders.",
   "c7567355e92abb14": "Refresh skills library",
@@ -14954,12 +15104,6 @@
   ],
   "1fe03c7ca050f4ff": "Hides details",
   "95b49a7fe24ad207": "Shows paths and how to fix it",
-  "42b750b12f771f91": "Automatic code indexing",
-  "08db2758f8ed6149": "Index a project when you add it, and a worktree while an agent works in it. A worktree's index is removed when its thread settles. While this is off, a checkout only indexes when something asks it a code question.",
-  "c179a32c1cebf4e9": ["\"", ["address"], "\" is not an http or https address."],
-  "09a7429306924368": ["Enter at most ", ["count"], " addresses, in order of preference."],
-  "1b0b10bea40388dc": "Enter the client key again. Adding an address removes the saved key.",
-  "255d746146cba863": "cli proxy",
   "e1a5cece23a5a9c8": "hide offline environments",
   "76a31c99fcd34015": "legacy",
   "1c0cb0cb37c85a9b": "plan mode",
@@ -15002,5 +15146,35 @@
   "b43ed152123f19ae": "Switch to plan mode",
   "ecba6274d5774fc3": "Switch to default mode",
   "de4e2650162e7a36": "Signed in on",
-  "2a756276fa9be701": "En inloggning, en kvot: de här instanserna delar på gränsen."
+  "2a756276fa9be701": "En inloggning, en kvot: de här instanserna delar på gränsen.",
+  "12a13afce1d1dffe": "Stoppa",
+  "137f33e57951d96e": "Inga förhandsvisningssessioner i den här tråden.",
+  "15a6159cfaa28817": "Det gick inte att visa förhandsvisningen",
+  "1e0fe338f70056cc": "Sessionen avslutad",
+  "38aed8e11b52c517": "Åtkomst till förhandsvisningen nekad",
+  "8e24e6c7d9263a57": "Förhandsvisningen frånkopplad",
+  "932344cf5ade5251": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Visa förhandsvisning",
+        "other": ["Visa ", ["count"], " förhandsvisningar"]
+      }
+    ]
+  ],
+  "a2f37a9a5a32ee82": "Aktuell bild",
+  "a6ac50c39421b909": "Stäng förhandsvisningssessioner",
+  "bcb4cd48faa6cf1a": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "En förhandsvisning delad",
+        "other": [["count"], " förhandsvisningar delade"]
+      }
+    ]
+  ],
+  "d4c04d023c4ba0cf": "Förhandsvisningssessioner",
+  "00ea67059da272e6": "Skickat till webbplatsen, men det kanske inte togs emot"
 }

@@ -46,6 +46,7 @@ import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2FileOperation,
   OrchestrationV2RunStatus,
+  OrchestrationV2TaskModelRole,
   OrchestrationV2TurnItemStatus,
   isProviderNativeSubagentThread,
 } from "./orchestrationV2.ts";
@@ -116,6 +117,18 @@ export const OrchestratorMcpModelSelection = Schema.Any.check(
 ).pipe(Schema.decodeTo(ModelSelection, SchemaTransformation.passthrough({ strict: false })));
 
 export const OrchestratorMcpTarget = Schema.Struct({
+  role: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description:
+        "Model role from `orchestrator_capabilities` `modelRoles`. T3 picks its current provider, model and options, so omit those. Local targets only.",
+    }),
+  ),
+  seat: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThan(0)).annotate({
+      description:
+        "Seat of `role`, from 1. A panel needs one task per seat. Omit for a pool to let T3 pick.",
+    }),
+  ),
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
       description: "Provider instance id from `orchestrator_capabilities`.",
@@ -157,6 +170,39 @@ export const OrchestratorMcpInteractionMode = Schema.Union([
   ProviderInteractionMode,
 ]);
 export type OrchestratorMcpInteractionMode = typeof OrchestratorMcpInteractionMode.Type;
+
+/** A plugin's role with what each seat runs on right now. */
+export const OrchestratorMcpModelRole = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  title: Schema.String,
+  description: Schema.optional(Schema.String),
+  kind: Schema.Literals(["panel", "pool"]),
+  /** False while the plugin's defaults apply. */
+  chosenByUser: Schema.Boolean,
+  seats: Schema.Array(
+    Schema.Union([
+      Schema.Struct({ inherit: Schema.Literal(true) }),
+      Schema.Struct({
+        providerInstanceId: ProviderInstanceId,
+        model: Schema.String,
+        options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+        note: Schema.optional(Schema.String),
+        /** T3 picked this model and picks again for each task. */
+        auto: Schema.optional(Schema.Literal(true)),
+      }),
+      Schema.Struct({
+        unavailable: Schema.String,
+        reason: Schema.String,
+        auto: Schema.optional(Schema.Literal(true)),
+      }),
+    ]),
+  ),
+});
+export type OrchestratorMcpModelRole = typeof OrchestratorMcpModelRole.Type;
+
+/** Which seat of a role a task got. The note says when T3 could not use the wanted model. */
+export const OrchestratorMcpTaskModelRole = OrchestrationV2TaskModelRole;
+export type OrchestratorMcpTaskModelRole = typeof OrchestratorMcpTaskModelRole.Type;
 
 export const OrchestratorMcpTaskRole = Schema.Literals([
   "implementation",
@@ -295,6 +341,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+  modelRole: Schema.optional(OrchestratorMcpTaskModelRole),
   summary: Schema.NullOr(Schema.String),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
@@ -657,7 +704,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
-  /** With `steered`: whether the provider has read the message yet. */
+  /** With `steered`: whether the provider has confirmed reading the message. False means unknown. */
   read: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
@@ -721,6 +768,8 @@ export const OrchestratorMcpThreadInterruptResult = Schema.Struct({
     Schema.Literal("no_active_run"),
     Schema.Literals(["completed", "failed", "cancelled", "interrupted", "rolled_back"]),
   ]),
+  /** Why the run was left in the queue. Not a status: older linked servers reject unknown ones. */
+  note: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadInterruptResult = typeof OrchestratorMcpThreadInterruptResult.Type;
 
@@ -925,6 +974,10 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     Schema.Array(OrchestratorMcpModelGuidance).check(Schema.isMaxLength(8)),
   ),
   modelGuidanceUsage: Schema.optional(Schema.String),
+  /** Roles of the installed plugins, for `target.role`. */
+  modelRoles: Schema.optional(Schema.Array(OrchestratorMcpModelRole)),
+  /** The user's rules for choosing role models, by plugin ID. */
+  modelRolePreferences: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,
@@ -1064,6 +1117,10 @@ const RequestSecretFields = Schema.Array(
   );
 
 export const OrchestratorMcpRequestSecretInput = Schema.Struct({
+  browserUseId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(512))).annotate({
+    description:
+      "useId from preview_prepare_credential. The secretRef then works only with preview_fill_credential.",
+  }),
   label: TrimmedNonEmptyString.annotate({
     description: "Card title, such as 'GitHub webhook secret'.",
   }),
@@ -1233,7 +1290,9 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "orchestration_error",
       "thread_credential_required",
       "target_required",
+      "delegation_denied",
     ]),
     message: Schema.String,
+    nothingWritten: Schema.optional(Schema.Boolean),
   },
 ) {}

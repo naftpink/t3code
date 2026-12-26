@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@rstest/core";
 import {
+  BUILTIN_CHAT_POLICY_BINDING,
+  CommandId,
+  EnvironmentId,
+  threadPolicySummaryOf,
   type ThreadPullRequestLink,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
@@ -22,7 +26,9 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
+import { mergeOlderHistoryIntoProjection, oldestHistorySeam } from "./threadHistoryMerge.ts";
 import {
+  restoreCachedProjectionVisibility,
   applyOrchestrationV2ProjectionEvent,
   applyOrchestrationV2ThreadTextDelta,
   getProjectionArrayReplacementIndex,
@@ -48,6 +54,23 @@ const run = {
   checkpointId: null,
   contextHandoffId: null,
 } satisfies OrchestrationV2Run;
+
+const policyWork = {
+  parentThreadId: ThreadId.make("policy-parent"),
+  parentRunId: RunId.make("policy-parent-run"),
+  taskId: NodeId.make("policy-task"),
+  owner: {
+    pluginId: "example/review",
+    domainId: "review",
+    kindLocalId: "review",
+    kindContractVersion: "1",
+    bindingRevision: 1,
+    key: "review",
+  },
+  key: "follow-up",
+  commandId: CommandId.make("policy-enqueue"),
+  queuedOrdinal: 0,
+} satisfies NonNullable<OrchestrationV2Run["policyWork"]>;
 
 function commandItem(id: string, output = "done", ordinal = 1): OrchestrationV2TurnItem {
   return {
@@ -115,6 +138,87 @@ const emptyProjection = {
 } as OrchestrationV2ThreadProjection;
 
 describe("applyOrchestrationV2ProjectionEvent", () => {
+  it.each(["run.created", "run.updated"] as const)(
+    "keeps policy ownership released when a delayed %s carries the old owner",
+    (type) => {
+      const owned = { ...run, status: "queued" as const, policyWork };
+      const released = applyOrchestrationV2ProjectionEvent(
+        { ...emptyProjection, runs: [owned] },
+        {
+          id: EventId.make("policy-release"),
+          type: "run.policy-released",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: { runId },
+        },
+      );
+      expect(released?.runs[0]?.policyWork).toBeUndefined();
+      const next = applyOrchestrationV2ProjectionEvent(released, {
+        id: EventId.make("policy-stale-run"),
+        type,
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: { ...owned, status: "running" },
+      });
+      expect(next?.runs[0]?.policyWork).toBeUndefined();
+      expect(next?.runs[0]?.status).toBe("running");
+      expect(next?.runs[0]?.userMessageId).toBe(owned.userMessageId);
+      expect(owned.policyWork).toEqual(policyWork);
+    },
+  );
+
+  it("retains the recorded owner when a lifecycle update omits policy ownership", () => {
+    const next = applyOrchestrationV2ProjectionEvent(
+      { ...emptyProjection, runs: [{ ...run, policyWork }] },
+      {
+        id: EventId.make("policy-owner-omitted"),
+        type: "run.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: { ...run, status: "running" },
+      },
+    );
+    expect(next?.runs[0]?.policyWork).toEqual(policyWork);
+    expect(next?.runs[0]?.status).toBe("running");
+  });
+
+  it.each([
+    { threadId: ThreadId.make("different-thread") },
+    { userMessageId: MessageId.make("different-message") },
+  ])("does not transfer policy ownership to changed run identity %j", (identity) => {
+    const next = applyOrchestrationV2ProjectionEvent(
+      { ...emptyProjection, runs: [{ ...run, policyWork }] },
+      {
+        id: EventId.make("policy-owner-identity"),
+        type: "run.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: { ...run, ...identity, policyWork },
+      },
+    );
+    expect(next?.runs[0]).toMatchObject({ ...identity, id: runId });
+    expect(next?.runs[0]?.policyWork).toBeUndefined();
+  });
+
+  it("ignores an owner supplied by a later update to a previously unowned run", () => {
+    const next = applyOrchestrationV2ProjectionEvent(
+      { ...emptyProjection, runs: [run] },
+      {
+        id: EventId.make("policy-owner-added"),
+        type: "run.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: { ...run, policyWork },
+      },
+    );
+    expect(next?.runs[0]?.policyWork).toBeUndefined();
+  });
+
   it("applies a compact PR sync without replacing other links or thread metadata", () => {
     const link = (number: number): ThreadPullRequestLink => ({
       host: "github.com",
@@ -145,18 +249,52 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     expect(next?.updatedAt).toEqual(projection.updatedAt);
   });
 
-  it.each(["thread.pull-request-synced"] as const)(
-    "keeps the thread's activity time on %s",
-    (type) => {
-      const later = DateTime.makeUnsafe("2026-06-20T01:00:00.000Z");
-      const next = applyOrchestrationV2ProjectionEvent(emptyProjection, {
-        id: "background-sync" as OrchestrationV2DomainEvent["id"],
+  it.each([
+    ["thread.metadata-updated", "older"],
+    ["thread.metadata-updated", "absent"],
+    ["thread.pull-request-synced", "older"],
+    ["thread.visited", "older"],
+  ] as const)(
+    "keeps the selected policy on %s when the snapshot policy is %s",
+    (type, snapshot) => {
+      const selectedAt = DateTime.add(now, { minutes: 1 });
+      const updatedAt = DateTime.add(now, { minutes: 2 });
+      const occurredAt = DateTime.add(now, { minutes: 3 });
+      const policy = {
+        kind: { pluginId: "example/review", localId: "review", contractVersion: "1" },
+        configVersion: 1,
+        revision: 2,
+      };
+      const bound = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+        id: EventId.make("bind-review"),
+        type: "thread.policy-summary-bound",
+        threadId,
+        occurredAt: selectedAt,
+        payload: { previousRevision: 1, policy },
+      });
+      const payload = {
+        ...emptyProjection.thread,
+        title: "Updated",
+        updatedAt,
+        ...(snapshot === "older"
+          ? { policy: threadPolicySummaryOf(BUILTIN_CHAT_POLICY_BINDING) }
+          : {}),
+      };
+      const next = applyOrchestrationV2ProjectionEvent(bound, {
+        id: EventId.make("background-sync"),
         type,
         threadId,
-        occurredAt: later,
-        payload: emptyProjection.thread,
-      } as OrchestrationV2DomainEvent);
-      expect(next?.updatedAt).toEqual(emptyProjection.thread.updatedAt);
+        occurredAt,
+        payload,
+      });
+      expect(next?.thread).toEqual({ ...payload, policy });
+      expect(next?.updatedAt).toEqual(
+        type === "thread.visited"
+          ? selectedAt
+          : type === "thread.pull-request-synced"
+            ? updatedAt
+            : occurredAt,
+      );
     },
   );
 
@@ -451,6 +589,202 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
         expect(next).toBe(projection);
       }
     });
+
+    it("keeps a retained pending policy notice and lands its later decision below the watermark", () => {
+      const approval = {
+        id: "review-approval:retained",
+        scope: {
+          environmentId: EnvironmentId.make("environment"),
+          projectId: ProjectId.make("project"),
+          threadId,
+        },
+        sourceCommandId: CommandId.make("review-command"),
+        binding: threadPolicySummaryOf(BUILTIN_CHAT_POLICY_BINDING),
+        digest: "review-digest",
+        summary: "Run the proposed review.",
+        requestedAt: "2026-06-20T00:00:00.000Z",
+        expiresAt: "2026-06-21T00:00:00.000Z",
+        status: "pending",
+      } as const;
+      const noticeBase = {
+        id: TurnItemId.make("notice:retained"),
+        threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 10,
+        status: "completed" as const,
+        title: "Approval requested",
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        message: approval.summary,
+        level: "info" as const,
+      };
+      const pendingNotice: OrchestrationV2TurnItem = {
+        ...noticeBase,
+        type: "system_notice",
+        policyApproval: approval,
+      };
+      const laterReply = commandItem("item-later", "later", 5_000_002);
+      const row = (item: OrchestrationV2TurnItem, position: number) => ({
+        position,
+        visibility: "local" as const,
+        sourceThreadId: threadId,
+        sourceItemId: item.id,
+        item,
+      });
+      // The snapshot retained the notice below the window start; the watermark sits above it.
+      const snapshot: OrchestrationV2ThreadProjection = {
+        ...emptyProjection,
+        turnItems: [pendingNotice, laterReply],
+        visibleTurnItems: [
+          { ...row(pendingNotice, 0), outsideHistoryWindow: true },
+          row(laterReply, 1),
+        ],
+      };
+      const decided: OrchestrationV2TurnItem = {
+        ...noticeBase,
+        type: "system_notice",
+        policyApproval: { ...approval, status: "approved" },
+      };
+      const next = applyOrchestrationV2ProjectionEvent(
+        snapshot,
+        {
+          id: "event-notice-decided",
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: now,
+          payload: decided,
+        } as OrchestrationV2DomainEvent,
+        { partialTimeline: true, latestLocalTurnOrdinal: 5_000_002 },
+      );
+
+      expect(next?.visibleTurnItems.map((entry) => entry.sourceItemId)).toEqual([
+        pendingNotice.id,
+        laterReply.id,
+      ]);
+      expect(next?.visibleTurnItems[0]?.item).toBe(decided);
+      expect(oldestHistorySeam(next!.visibleTurnItems)?.seamItemId).toBe(laterReply.id);
+      const middle = commandItem("item-middle", "middle", 200);
+      const paged = mergeOlderHistoryIntoProjection(next!, [row(middle, 0)]);
+      expect(paged.visibleTurnItems.map((entry) => entry.sourceItemId)).toEqual([
+        pendingNotice.id,
+        middle.id,
+        laterReply.id,
+      ]);
+      const parent = ThreadId.make("parent");
+      const inherited = { ...commandItem("item-parent", "parent", 600), threadId: parent };
+      const filled = mergeOlderHistoryIntoProjection(paged, [
+        { ...row(inherited, 0), visibility: "inherited", sourceThreadId: parent },
+        row(pendingNotice, 1),
+      ]);
+      expect(filled.visibleTurnItems.map((entry) => entry.sourceItemId)).toEqual([
+        inherited.id,
+        pendingNotice.id,
+        middle.id,
+        laterReply.id,
+      ]);
+      expect(filled.visibleTurnItems[1]?.item).toBe(decided);
+      expect(filled.visibleTurnItems[1]?.outsideHistoryWindow).toBeUndefined();
+    });
+  });
+
+  it("keeps a delivered message while the one that restarted its turn waits or is deleted", () => {
+    const message = (
+      name: string,
+      ordinal: number,
+      state: {
+        readonly inputIntent: "queued_turn" | "steer";
+        readonly status: "completed" | "pending";
+      },
+    ) =>
+      ({
+        id: TurnItemId.make(name),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "user_message",
+        messageId: MessageId.make(name),
+        text: name,
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        ...state,
+      }) satisfies OrchestrationV2TurnItem;
+    const apply = (
+      projection: OrchestrationV2ThreadProjection | null,
+      type: "run.updated" | "turn-item.updated",
+      payload: unknown,
+    ) =>
+      applyOrchestrationV2ProjectionEvent(projection, {
+        id: `event-${type}`,
+        type,
+        threadId,
+        occurredAt: now,
+        payload,
+      } as OrchestrationV2DomainEvent);
+    const shown = (projection: OrchestrationV2ThreadProjection | null) =>
+      projection?.visibleTurnItems.map((row) => row.item.id);
+
+    const queued = { ...run, userMessageId: MessageId.make("delivered") };
+    const restarted = { ...run, userMessageId: MessageId.make("replacement") };
+    const delivered = message("delivered", 101, {
+      inputIntent: "queued_turn",
+      status: "completed",
+    });
+    let projection = apply(emptyProjection, "run.updated", {
+      ...queued,
+      status: "queued",
+      startedAt: null,
+    });
+    projection = apply(projection, "turn-item.updated", delivered);
+    expect(shown(projection)).toEqual([]);
+    projection = apply(projection, "run.updated", { ...queued, status: "running" });
+    expect(shown(projection)).toEqual(["delivered"]);
+    projection = apply(projection, "run.updated", { ...restarted, status: "starting" });
+    projection = apply(
+      projection,
+      "turn-item.updated",
+      message("replacement", 102, { inputIntent: "steer", status: "completed" }),
+    );
+    expect(shown(projection)).toEqual(["delivered", "replacement"]);
+    // The server restarts before it sends the replacement, which goes back to the queue.
+    projection = apply(
+      projection,
+      "turn-item.updated",
+      message("replacement", 102, { inputIntent: "queued_turn", status: "pending" }),
+    );
+    projection = apply(projection, "run.updated", {
+      ...restarted,
+      status: "queued",
+      startedAt: null,
+    });
+    expect(shown(projection)).toEqual(["delivered"]);
+    projection = apply(projection, "run.updated", {
+      ...restarted,
+      status: "cancelled",
+      startedAt: null,
+    });
+    expect(shown(projection)).toEqual(["delivered"]);
+    // An older server leaves the delivered message out of its timeline rows, but still sends it.
+    expect(
+      shown(restoreCachedProjectionVisibility({ ...projection!, visibleTurnItems: [] })),
+    ).toEqual(["delivered"]);
+    projection = apply(projection, "run.updated", { ...restarted, status: "rolled_back" });
+    expect(shown(projection)).toEqual([]);
   });
 
   it("hides a steer that fell back to the queue until its run starts", () => {
@@ -459,6 +793,7 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
       ...run,
       id: queuedRunId,
       ordinal: 2,
+      userMessageId: MessageId.make("message-steer"),
       status: "queued",
       startedAt: null,
     } as const;

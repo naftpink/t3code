@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the fake `op` reads the template the driver wrote.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it } from "effect-rstest";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -100,6 +100,17 @@ describe("1Password driver", () => {
       assert.deepStrictEqual(yield* driver.read({ account }, ["op://Private/OpenAI/credential"]), [
         undefined,
       ]);
+    }).pipe(Effect.provide(op.layer));
+  });
+
+  it.effect("keeps invalid references out of op and preserves result positions", () => {
+    const op = fakeOp(() => ({ stdout: "sk-live" }));
+    return Effect.gen(function* () {
+      const reference = "op://Private/OpenAI/credential";
+      const values = yield* driver.read({ account }, ["--help", reference, "https://example.test"]);
+      assert.deepStrictEqual(values, [undefined, "sk-live", undefined]);
+      assert.strictEqual(op.invocations.length, 1);
+      assert.strictEqual(op.invocations[0]?.at(-1), reference);
     }).pipe(Effect.provide(op.layer));
   });
 

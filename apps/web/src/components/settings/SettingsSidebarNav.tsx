@@ -14,13 +14,13 @@ import {
   FlaskConicalIcon,
   BotIcon,
   PlugIcon,
+  PuzzleIcon,
   createLucideIcon,
   CalendarClockIcon,
   FileDiffIcon,
   FolderTreeIcon,
   GitBranchIcon,
   GlobeIcon,
-  CableIcon,
   InfoIcon,
   MessageSquareTextIcon,
   MessagesSquareIcon,
@@ -57,12 +57,15 @@ import {
   SidebarMenuItem,
   SidebarInput,
 } from "../ui/sidebar";
+import type { RegisteredSettingsPage } from "@t3tools/plugin-api/ui-registry";
+import { pluginSettingsPageLink, useSettingsPages } from "../plugins/pluginPageSettings";
 import { scrollToSettingsTarget } from "./settingsLayout";
 import { useSettingsSectionPrefetch } from "./useSettingsSectionPrefetch";
 import {
   searchSettings,
   revealSettingsSearchTarget,
   settingsNavGroups,
+  settingsSearchItemLocation,
   SETTINGS_NAV_LABELS,
   SETTINGS_SECTION_LABELS,
   type SettingsPath,
@@ -70,9 +73,9 @@ import {
 } from "./settingsSearch";
 import {
   useAvailableSettingsSearchItems,
-  useHasMcpGatewayEnvironment,
   useHasSecretProvidersEnvironment,
 } from "./useAvailableSettingsSearchItems";
+import { useWithPluginSearchItems } from "./usePluginSearchItems";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 
@@ -112,7 +115,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/keybindings": KeyboardIcon,
   "/settings/snap-shot": SnapShotIcon,
   "/settings/providers": BotIcon,
-  "/settings/cli-proxy": CableIcon,
+  "/settings/plugins": PuzzleIcon,
   "/settings/tools": PlugIcon,
   "/settings/threads": MessagesSquareIcon,
   "/settings/browser": GlobeIcon,
@@ -144,6 +147,15 @@ function SettingsSectionIcon({ to }: { to: SettingsPath }) {
   return <Icon className="size-4 shrink-0 text-(--sidebar-icon-color)" />;
 }
 
+function matchesSettingsPage(page: RegisteredSettingsPage, query: string) {
+  const terms = [page.title, ...page.searchTerms].map((term) => term.toLocaleLowerCase());
+  return query
+    .trim()
+    .toLocaleLowerCase()
+    .split(/\s+/)
+    .every((token) => terms.some((term) => term.includes(token)));
+}
+
 export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const gt = useGT();
   const m = useMessages();
@@ -162,12 +174,13 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const [scrollActiveResult, setScrollActiveResult] = useState(true);
   const mcpIssues = useAtomValue(mcpFailuresByEnvironmentAtom);
   const searchableItems = useAvailableSettingsSearchItems();
-  const navGroups = settingsNavGroups(
-    useHasSecretProvidersEnvironment(),
-    useHasMcpGatewayEnvironment(),
-  );
-  const results = searchSettings(query, searchableItems, m);
+  const navGroups = settingsNavGroups(useHasSecretProvidersEnvironment(), searchableItems);
+  const settingsPages = useSettingsPages();
   const isSearching = query.trim().length > 0;
+  const results: ReadonlyArray<SettingsSearchItem | RegisteredSettingsPage> = [
+    ...searchSettings(query, useWithPluginSearchItems(searchableItems, isSearching), m),
+    ...(isSearching ? settingsPages.filter((page) => matchesSettingsPage(page, query)) : []),
+  ];
   const hasResults = results.length > 0;
   const maxResultIndex = Math.max(results.length - 1, 0);
   // Persist the clamp so a shrink-then-recover of results keeps the clamped highlight.
@@ -238,16 +251,24 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   };
   // The narrow nav collapses to an icon strip with no room for results.
   if (isNarrow && isSearching && !compactSearchOpen) clearSearch();
-  const handleSearchResultClick = (item: SettingsSearchItem) => {
+  const openSettingsPage = (page: RegisteredSettingsPage) => {
+    setCompactSearchOpen(false);
+    void navigate({ ...pluginSettingsPageLink(page), replace: true });
+  };
+  const handleSearchResultClick = (item: SettingsSearchItem | RegisteredSettingsPage) => {
+    if (!("to" in item)) {
+      openSettingsPage(item);
+      return;
+    }
     setCompactSearchOpen(false);
     const targetId = item.targetId ?? item.id;
     revealSettingsSearchTarget(targetId);
-    if (pathname === item.to && currentHash.replace(/^#/, "") === targetId) {
+    if (!item.pluginId && pathname === item.to && currentHash.replace(/^#/, "") === targetId) {
       scrollToSettingsTarget(targetId);
       return;
     }
     void navigate({
-      to: item.to,
+      ...settingsSearchItemLocation(item),
       hash: targetId,
       replace: true,
       hashScrollIntoView: false,
@@ -270,7 +291,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       setScrollActiveResult(true);
       setActiveResultIndex(next);
       const result = results[next];
-      if (result) preloadSection(result.to);
+      if (result && "to" in result) preloadSection(result.to);
       return;
     }
     if (event.key === "ArrowUp") {
@@ -279,7 +300,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       setScrollActiveResult(true);
       setActiveResultIndex(next);
       const result = results[next];
-      if (result) preloadSection(result.to);
+      if (result && "to" in result) preloadSection(result.to);
       return;
     }
     if (event.key === "Enter") {
@@ -425,19 +446,29 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                         setScrollActiveResult(false);
                         setActiveResultIndex(index);
                       }}
-                      onPointerEnter={() => preloadSection(item.to)}
+                      onPointerEnter={() => {
+                        if ("to" in item) preloadSection(item.to);
+                      }}
                       onClick={() => handleSearchResultClick(item)}
                     >
                       <PickerRowContent
-                        icon={<SettingsSectionIcon to={item.to} />}
+                        icon={
+                          "to" in item ? (
+                            <SettingsSectionIcon to={item.to} />
+                          ) : (
+                            <PuzzleIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
+                          )
+                        }
                         title={
                           <span className="truncate text-sm font-medium text-sidebar-foreground">
-                            {m(item.title)}
+                            {"to" in item ? m(item.title) : item.title}
                           </span>
                         }
                         description={
                           <span className="truncate text-2xs text-sidebar-muted-foreground/75">
-                            {m(SETTINGS_SECTION_LABELS[item.to])}
+                            {"to" in item
+                              ? m(SETTINGS_SECTION_LABELS[item.to])
+                              : m(SETTINGS_SECTION_LABELS["/settings/plugins"])}
                           </span>
                         }
                       />

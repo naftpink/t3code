@@ -1,14 +1,22 @@
+import { projectBrowserFeatures } from "@t3tools/plugin-api/browser-selection";
+import {
+  readProviderInstallation,
+  readFeatureInstallation,
+} from "@t3tools/plugin-api/installation";
+import { heldProviderPlugins, withoutProviderPlugins } from "@t3tools/plugin-api/provider-sources";
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Deferred from "effect/Deferred";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as NetService from "@t3tools/shared/Net";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
@@ -26,6 +34,7 @@ import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as PreviewPasskeys from "../preview/Passkeys.ts";
 import * as DesktopBackendManager from "../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
+import * as DesktopBackendPort from "../backend/DesktopBackendPort.ts";
 import * as DesktopHomeOwner from "../backend/DesktopHomeOwner.ts";
 import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironmentAuth.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -50,10 +59,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { msg } from "gt-i18n";
 import { m } from "../i18n/messages.ts";
 
-const DEFAULT_DESKTOP_BACKEND_PORT = 3773;
-const MAX_TCP_PORT = 65_535;
-const DESKTOP_BACKEND_PORT_PROBE_HOSTS = ["127.0.0.1", "0.0.0.0", "::"] as const;
-
 const LinuxDesktopSessionConfig = Config.all({
   current: Config.String("XDG_CURRENT_DESKTOP").pipe(Config.option),
   session: Config.String("XDG_SESSION_DESKTOP").pipe(Config.option),
@@ -63,19 +68,6 @@ const makeDesktopRunId = SecureRandom.SecureRandom.pipe(
   Effect.flatMap((random) => random.uuidV4()),
   Effect.map((value) => value.replaceAll("-", "").slice(0, 12)),
 );
-
-export class DesktopBackendPortUnavailableError extends Schema.TaggedError<DesktopBackendPortUnavailableError>()(
-  "DesktopBackendPortUnavailableError",
-  {
-    startPort: Schema.Int,
-    maxPort: Schema.Int,
-    hosts: Schema.Array(Schema.String),
-  },
-) {
-  override get message(): string {
-    return `No desktop backend port is available on hosts ${this.hosts.join(", ")} between ${this.startPort} and ${this.maxPort}.`;
-  }
-}
 
 export class DesktopDevelopmentBackendPortRequiredError extends Schema.TaggedError<DesktopDevelopmentBackendPortRequiredError>()(
   "DesktopDevelopmentBackendPortRequiredError",
@@ -91,42 +83,6 @@ const { logInfo: logBootstrapInfo, logWarning: logBootstrapWarning } =
 
 const { logInfo: logStartupInfo, logError: logStartupError } =
   DesktopObservability.makeComponentLogger("desktop-startup");
-
-const resolveDesktopBackendPort = Effect.fn("resolveDesktopBackendPort")(function* (
-  configuredPort: Option.Option<number>,
-) {
-  if (Option.isSome(configuredPort)) {
-    return {
-      port: configuredPort.value,
-      selectedByScan: false,
-    } as const;
-  }
-
-  const net = yield* NetService.NetService;
-  for (let port = DEFAULT_DESKTOP_BACKEND_PORT; port <= MAX_TCP_PORT; port += 1) {
-    let availableOnEveryHost = true;
-
-    for (const host of DESKTOP_BACKEND_PORT_PROBE_HOSTS) {
-      if (!(yield* net.canListenOnHost(port, host))) {
-        availableOnEveryHost = false;
-        break;
-      }
-    }
-
-    if (availableOnEveryHost) {
-      return {
-        port,
-        selectedByScan: true,
-      } as const;
-    }
-  }
-
-  return yield* new DesktopBackendPortUnavailableError({
-    startPort: DEFAULT_DESKTOP_BACKEND_PORT,
-    maxPort: MAX_TCP_PORT,
-    hosts: DESKTOP_BACKEND_PORT_PROBE_HOSTS,
-  });
-});
 
 const handleFatalStartupError = Effect.fn("desktop.startup.handleFatalStartupError")(function* (
   stage: string,
@@ -213,12 +169,75 @@ const startLocalBackend = Effect.gen(function* () {
   const settings = yield* desktopSettings.get;
   const electronProtocol = yield* ElectronProtocol.ElectronProtocol;
   const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+  const { T3CODE_PROVIDER_PLUGINS: pilot, T3CODE_FEATURE_PLUGINS: featurePilot } =
+    yield* HostProcess.Environment;
+  const files = yield* Effect.context<FileSystem.FileSystem | Path.Path | Digest.Digest>();
+  const readProviders =
+    environment.isDevelopment || pilot !== undefined
+      ? Effect.undefined
+      : environment.providerActivation.pipe(
+          Effect.flatMap((pin) =>
+            Effect.gen(function* () {
+              const { stateDir, packagedPluginDefaults } = environment;
+              const installed = yield* readProviderInstallation(
+                stateDir,
+                pin,
+                packagedPluginDefaults,
+              );
+              if (!installed) return undefined;
+              // This window runs plugin code too, so it leaves out what the server holds back.
+              const held =
+                pin === "none"
+                  ? new Set<string>()
+                  : yield* heldProviderPlugins(
+                      stateDir,
+                      {
+                        pointer: typeof pin === "string" ? undefined : pin,
+                        plugins: installed.selection.plugins,
+                      },
+                      yield* Ref.get(state.heldProviderPlugins),
+                    );
+              const { selection, webFiles } = withoutProviderPlugins(installed, held);
+              return { selection, webFiles };
+            }),
+          ),
+          Effect.catch((error) =>
+            logBootstrapWarning("Cannot read the provider plugin selection.", {
+              problem: error.message,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
+  const readFeatures =
+    environment.isDevelopment || featurePilot !== undefined
+      ? Effect.undefined
+      : environment.featureActivation.pipe(
+          Effect.flatMap((pin) =>
+            readFeatureInstallation(environment.stateDir, pin, environment.packagedPluginDefaults),
+          ),
+          Effect.map(
+            (installed) =>
+              installed && {
+                selection: projectBrowserFeatures(installed.selection),
+                webFiles: installed.webFiles,
+              },
+          ),
+          Effect.catch((error) =>
+            logBootstrapWarning("Cannot read the feature plugin selection.", {
+              problem: error.message,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
   yield* electronProtocol.registerDesktopProtocol({
     custom: frontend.current,
     scheme: ElectronProtocol.getDesktopScheme(environment.isDevelopment),
     ...(environment.isDevelopment
       ? { targetOrigin: Option.getOrThrow(environment.devServerUrl) }
-      : { assetDirectory: environment.clientAssetsDir }),
+      : {
+          assetDirectory: environment.clientAssetsDir,
+          plugins: Effect.all({ providers: readProviders, features: readFeatures }).pipe(
+            Effect.provide(files),
+          ),
+        }),
     clerkFrontendApiHostname: DesktopClerk.desktopClerkFrontendApiHostname,
   });
   yield* installDesktopIpcHandlers();
@@ -251,16 +270,15 @@ const startLocalBackend = Effect.gen(function* () {
     return yield* pool.connectToHomeOwner;
   }
 
-  const backendPortSelection = yield* resolveDesktopBackendPort(environment.configuredBackendPort);
-  const backendPort = backendPortSelection.port;
+  const backendPort = yield* Option.match(environment.configuredBackendPort, {
+    onNone: () => DesktopBackendPort.findFreePort(DesktopBackendPort.DEFAULT_PORT),
+    onSome: Effect.succeed,
+  });
   yield* logBootstrapInfo(
-    backendPortSelection.selectedByScan
+    Option.isNone(environment.configuredBackendPort)
       ? "selected backend port via sequential scan"
       : "using configured backend port",
-    {
-      port: backendPort,
-      ...(backendPortSelection.selectedByScan ? { startPort: DEFAULT_DESKTOP_BACKEND_PORT } : {}),
-    },
+    { port: backendPort },
   );
 
   if (settings.serverExposureMode !== environment.defaultDesktopSettings.serverExposureMode) {

@@ -1,6 +1,6 @@
 import * as NodeZlib from "node:zlib";
 
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "effect-rstest";
 
 import { decodeDshTranscript, parseDshTranscript } from "./usage.ts";
 

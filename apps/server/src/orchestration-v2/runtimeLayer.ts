@@ -3,6 +3,8 @@ import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Layer from "effect/Layer";
+import * as ThreadPolicyApprovalWorker from "./ThreadPolicyApprovalWorker.ts";
+import * as ThreadPolicyContinuationWorker from "./ThreadPolicyContinuationWorker.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -71,6 +73,7 @@ import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import * as WorktreeBranches from "./WorktreeBranches.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ApprovedSecretUse from "../secrets/ApprovedSecretUse.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -109,7 +112,7 @@ const layerStores = Layer.mergeAll(
 export const layerEventSink = EventSink.layerFromStores.pipe(
   Layer.provide(Layer.mergeAll(layerStores, ProjectionStore.layer, ThreadViewers.layer)),
 );
-const layerProjectionMaintenanceProvided = ProjectionMaintenance.layer.pipe(
+export const layerProjectionMaintenanceProvided = ProjectionMaintenance.layerFromEventStore.pipe(
   Layer.provide(layerStores),
 );
 const layerLegacyV1ThreadImporterProvided = LegacyV1ThreadImporter.layer.pipe(
@@ -248,6 +251,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerProviderSessionManagerProvided,
       ProviderSwitchService.layer,
       layerRunExecutionServiceProvided,
+      layerProviderTurnControlServiceProvided,
       ThreadForkService.layer,
     ),
   ),
@@ -327,7 +331,15 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
   Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
 );
 const layerSecretRequestsProvided = SecretRequests.layer.pipe(
+  Layer.provide(
+    ApprovedSecretUse.layer.pipe(
+      Layer.provide(
+        Layer.merge(layerThreadManagementProvided, layerProviderSessionManagerProvided),
+      ),
+    ),
+  ),
   Layer.provide(layerThreadManagementProvided),
+  Layer.provide(ThreadCommandExecutor.layer),
 );
 // Cards are shown from /mcp and answered over WebSocket; one instance serializes both.
 const layerFeedbackStoreProvided = FeedbackStore.layer.pipe(
@@ -336,6 +348,7 @@ const layerFeedbackStoreProvided = FeedbackStore.layer.pipe(
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      ThreadCommandExecutor.layer,
       layerThreadLaunchProvided,
       layerThreadManagementProvided,
       layerManagedProjectFolders,
@@ -355,6 +368,12 @@ const layerThreadWorkspaceServiceProvided = ThreadWorkspaceService.layer.pipe(
 );
 const layerProviderContinuationWorkerProvided = ProviderContinuationService.layer.pipe(
   Layer.provide(Layer.merge(layerThreadManagementProvided, IdAllocator.layer)),
+);
+const layerThreadPolicyContinuationWorkerProvided = ThreadPolicyContinuationWorker.layer.pipe(
+  Layer.provide(layerOrchestratorProvided),
+);
+const layerThreadPolicyApprovalWorkerProvided = ThreadPolicyApprovalWorker.layer.pipe(
+  Layer.provide(Layer.merge(layerEventSink, ThreadCommandExecutor.layer)),
 );
 const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.layer.pipe(
   Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectStore.layer)),
@@ -474,6 +493,8 @@ export const layerProduction = Layer.mergeAll(
   UsageLimitRecoveryWorker.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, layerOrchestratorProvided)),
   ),
+  layerThreadPolicyApprovalWorkerProvided,
+  layerThreadPolicyContinuationWorkerProvided,
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),

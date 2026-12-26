@@ -2,7 +2,10 @@ import * as HolographicMemory from "./HolographicMemory.ts";
 import { deliveredKnowledgeForHistory, resolveKnowledgeComposer } from "./composer.ts";
 import { readKnowledgeDeliveryState } from "./delivery.ts";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
-import { assert, it } from "@effect/vitest";
+import * as FeaturePlanners from "../../plugins/FeaturePlanners.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { FeatureServiceError } from "@t3tools/plugin-api/feature-services";
+import { assert, it } from "effect-rstest";
 import {
   ComposerContextId,
   CommandId,
@@ -60,6 +63,7 @@ import * as ProjectionReplay from "../../../testkit/ProjectionReplay.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectKnowledge from "./ProjectKnowledge.ts";
+import { RECALL_MESSAGE_CHARS } from "./recallRelevance.ts";
 
 const decodeKnowledgeSearchResult = Schema.decodeUnknownEffect(ProjectKnowledgeSearchResult);
 const decodeLegacyHistoryEvents = Schema.decodeEffect(
@@ -1618,21 +1622,12 @@ it.effect.each(["rolled", "edited", "deleted", "project-deleted", "archive"] as 
         });
       });
       yield* createProject(projectId);
-      const deliveredFact = Effect.fn("test.deliveredFact")(function* (key: string) {
-        const sourceThreadId = ThreadId.make(`${key}-source-thread`);
-        const sourceMessageId = MessageId.make(`${key}-source-message`);
-        yield* apply(thread(sourceThreadId, projectId));
-        yield* apply(
-          message(sourceThreadId, sourceMessageId, "user", `${key}: tenant IDs in cache keys`),
-        );
-        const source = yield* knowledge.readSource({
-          projectId,
-          threadId: sourceThreadId,
-          messageId: sourceMessageId,
-        });
-        if (source.state !== "available") return yield* Effect.die("source unavailable");
+      const deliverFact = Effect.fn("test.deliverFact")(function* (
+        key: string,
+        sources: Extract<ProjectKnowledgeMutation, { action: "create" }>["sources"],
+      ) {
         const fact = yield* knowledge.mutate(
-          { ...createFact(projectId, key), sources: [source.source] },
+          { ...createFact(projectId, key), sources },
           { kind: "user" },
         );
         const record = {
@@ -1676,8 +1671,25 @@ it.effect.each(["rolled", "edited", "deleted", "project-deleted", "archive"] as 
           threadIds: [threadId],
           runIds: [RunId.make(`${key}-run`)],
         });
-        return { sourceThreadId, sourceMessageId, current, retained, factId: fact.id };
+        return { current, retained, factId: fact.id };
       });
+      const deliveredFact = Effect.fn("test.deliveredFact")(function* (key: string) {
+        const sourceThreadId = ThreadId.make(`${key}-source-thread`);
+        const sourceMessageId = MessageId.make(`${key}-source-message`);
+        yield* apply(thread(sourceThreadId, projectId));
+        yield* apply(
+          message(sourceThreadId, sourceMessageId, "user", `${key}: tenant IDs in cache keys`),
+        );
+        const source = yield* knowledge.readSource({
+          projectId,
+          threadId: sourceThreadId,
+          messageId: sourceMessageId,
+        });
+        if (source.state !== "available") return yield* Effect.die("source unavailable");
+        return { sourceThreadId, sourceMessageId, ...(yield* deliverFact(key, [source.source])) };
+      });
+      // Cites no thread, so only the project's deletion makes it unavailable.
+      const uncitedFact = (key: string) => deliverFact(key, [{ kind: "user" }]);
       const edited = yield* deliveredFact("edited");
       const deleted = yield* deliveredFact("deleted");
       const rolled = yield* deliveredFact("rolled");
@@ -1801,7 +1813,7 @@ it.effect.each(["rolled", "edited", "deleted", "project-deleted", "archive"] as 
         assert.include(replay.textByItem.get("removed-source-replay"), "Source unavailable");
         assert.deepEqual(replay.factIdsByItem.get("removed-source-replay"), []);
       }
-      const uncited = yield* deliveredFact("project-deleted");
+      const uncited = yield* uncitedFact("project-deleted");
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       if (removal === "archive") {
         const archived = yield* deliveredFact("archived");
@@ -1822,9 +1834,26 @@ it.effect.each(["rolled", "edited", "deleted", "project-deleted", "archive"] as 
         );
         return;
       }
-      if (removal === "project-deleted") {
-        for (let index = 0; index < 51; index++) yield* deliveredFact(`page-${index}`);
+      // More receipts than one scrub page holds.
+      for (let index = 0; index < 51; index++) yield* uncitedFact(`page-${index}`);
+      // T3 deletes a project's threads first. Their scrub leaves the uncited receipts alone.
+      const liveThreads = yield* sql<{ readonly id: ThreadId }>`
+        SELECT thread_id AS id FROM orchestration_v2_projection_threads
+        WHERE project_id = ${projectId} AND deleted_at IS NULL`;
+      for (const { id } of liveThreads) {
+        const records = yield* projections.getThreadRecords(id, []);
+        yield* apply({
+          id: EventId.make(`delete-with-project:${id}`),
+          threadId: id,
+          type: "thread.deleted",
+          occurredAt: at(5),
+          payload: { ...records.thread, deletedAt: at(5) },
+        });
       }
+      yield* worker.drain();
+      const unscrubbed = sql`SELECT attempt_id FROM project_knowledge_deliveries
+        WHERE project_id = ${projectId} AND items_json LIKE '%Cache keys include tenant IDs.%'`;
+      assert.lengthOf(yield* unscrubbed, 52);
       yield* sink.commitProjectCommand({
         commandId: CommandId.make("delete-delivery-project"),
         projectId,
@@ -1852,16 +1881,7 @@ it.effect.each(["rolled", "edited", "deleted", "project-deleted", "archive"] as 
         { state: "unavailable", reason: "deleted" },
       );
       yield* worker.drain();
-      if (removal === "project-deleted")
-        assert.deepEqual(
-          yield* sql`SELECT attempt_id FROM project_knowledge_deliveries WHERE attempt_id = 'project-deleted-attempt' AND items_json LIKE '%Cache keys include tenant IDs.%'`,
-          [],
-        );
-      if (removal === "project-deleted")
-        assert.deepEqual(
-          yield* sql`SELECT attempt_id FROM project_knowledge_deliveries WHERE project_id = ${projectId} AND items_json LIKE '%Cache keys include tenant IDs.%'`,
-          [],
-        );
+      assert.deepEqual(yield* unscrubbed, []);
       const afterDelete = yield* uncited.retained;
       assert.notInclude(afterDelete[0]?.items[0]?.text, "Cache keys include tenant IDs.");
       assert.include(afterDelete[0]?.items[0]?.text, "Source unavailable");
@@ -2001,6 +2021,13 @@ it.effect(
           })
           .pipe(Effect.map(attachedComposer));
 
+      const boundary = query.padEnd(RECALL_MESSAGE_CHARS - 1) + "😀";
+      assert.isNotNull(
+        yield* recall(
+          { query: boundary, composer: { text: boundary, records: [] } },
+          "unicode-boundary",
+        ),
+      );
       const recalled = yield* recall();
       const record = recalled?.records[0];
       assert.equal(record?.kind, "project-knowledge");
@@ -2770,6 +2797,237 @@ it.effect("recall does not score with the holographic kernel", () =>
       ),
     ),
   ),
+);
+
+it.effect("a selected recall planner sees only statistics and cannot promote or repeat facts", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-recall-plan-" });
+    const entry = path.join(directory, "remoteEntry.cjs");
+    const first = { index: 0, eligible: true };
+    const second = { index: 1, eligible: true };
+    const third = { index: 2, eligible: false };
+    const plans = {
+      selected: [second, first, third],
+      duplicate: [second, first, first],
+      missing: [second, first],
+      promoted: [second, first, { ...third, eligible: true }],
+      malformed: [second, first, { ...third, eligible: "false" }],
+    };
+    yield* fs.writeFileString(
+      entry,
+      `
+        const assert = require("node:assert/strict");
+        const replies = ${JSON.stringify(Object.values(plans))};
+        let attempts = 0;
+        exports.init = () => {
+          if (++attempts === 1) throw new Error("temporarily unavailable");
+        };
+        exports.get = (name) => {
+          assert.equal(name, "./t3/project-memory-plan/v1");
+          return () => ({ planMemory(input) {
+            assert.deepEqual(Object.keys(input).sort(), ["candidates", "operation"]);
+            assert.equal(input.operation, "recall");
+            for (const row of input.candidates) {
+              assert.deepEqual(Object.keys(row).sort(),
+                ["factCoverage", "longCjkMatch", "matches", "queryCoverage", "restated"]);
+            }
+            if (!replies.length) throw new Error("unavailable");
+            return replies.shift();
+          } });
+        };
+      `,
+    );
+    yield* Effect.gen(function* () {
+      const knowledge = yield* ProjectKnowledge.ProjectKnowledge;
+      const projectId = ProjectId.make("planned");
+      yield* createProject(projectId);
+      for (const id of ["a", "b"])
+        yield* knowledge.mutate(createFact(projectId, id), { kind: "user" });
+      yield* knowledge.mutate(isolatedFact(projectId, "c", "Cache permissions."), { kind: "user" });
+      const query = "cache keys tenant";
+      for (const key of ["load-failed", ...Object.keys(plans), "unavailable"]) {
+        const outcome = yield* knowledge.recall({
+          projectId,
+          threadId: ThreadId.make("reader"),
+          requestId: CommandId.make(key),
+          query,
+          composer: { text: query, records: [] },
+          knowledgeAllowance: 48000,
+        });
+        if (key === "selected") assert.deepEqual(attachedFactIds(outcome), ["b", "a"]);
+        else assert.deepEqual(outcome, { _tag: "Omitted", reason: "failed" }, key);
+      }
+    }).pipe(
+      Effect.provide(layerTest),
+      Effect.provideService(HostProcess.Environment, { T3CODE_PROJECT_MEMORY_PLAN: entry }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "uses the installed memory planner before a local container and refuses malformed decisions",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("installed-memory");
+      const calls: Array<unknown> = [];
+      const planner = FeaturePlanners.FeaturePlanners.of({
+        publish: () => Effect.void,
+        bind: () => Effect.die("Unexpected service binding"),
+        invoke: (request) =>
+          Effect.sync(() => {
+            calls.push(request);
+            return [
+              { index: 1, eligible: calls.length === 1 ? true : "yes" },
+              { index: 0, eligible: false },
+            ];
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const knowledge = yield* ProjectKnowledge.ProjectKnowledge;
+        yield* createProject(projectId);
+        for (const id of ["a", "b"])
+          yield* knowledge.mutate(createFact(projectId, id), { kind: "user" });
+        const query = "cache keys tenant";
+        const recall = (key: string) =>
+          knowledge.recall({
+            projectId,
+            threadId: ThreadId.make("reader"),
+            requestId: CommandId.make(key),
+            query,
+            composer: { text: query, records: [] },
+            knowledgeAllowance: 48000,
+          });
+        assert.deepEqual(attachedFactIds(yield* recall("first")), ["b"]);
+        assert.deepEqual(yield* recall("malformed"), { _tag: "Omitted", reason: "failed" });
+        assert.lengthOf(calls, 2);
+        assert.deepInclude(calls[0], {
+          pluginId: "example/memory",
+          projectId,
+          id: "t3/project-memory-plan",
+        });
+        assert.notInclude(JSON.stringify(calls), "tenant");
+      }).pipe(
+        Effect.provide(layerTest),
+        Effect.provideService(FeaturePlanners.FeaturePlanners, planner),
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_PROJECT_MEMORY_PLUGIN: "example/memory",
+          T3CODE_PROJECT_MEMORY_PLAN: "absent.cjs",
+        }),
+      );
+    }),
+);
+
+it.effect("ranks explicit search through the selected memory plugin and fails closed", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("plugin-search");
+    type Batch = { readonly candidates: ReadonlyArray<{ readonly trust: number }> };
+    const batches: Array<Batch> = [];
+    let declared = true;
+    let answer = ({ candidates }: Batch): Effect.Effect<unknown, FeatureServiceError> =>
+      Effect.succeed({ scores: candidates.map(({ trust }) => 1 - trust) });
+    const planner = FeaturePlanners.FeaturePlanners.of({
+      publish: () => Effect.void,
+      invoke: () => Effect.die("Search must bind its own service"),
+      bind: (target) => {
+        assert.deepEqual(target, {
+          id: "t3/project-memory-search",
+          projectId,
+          pluginId: "example/memory",
+        });
+        return Effect.succeed(
+          declared
+            ? (input: unknown) => {
+                batches.push(input as Batch);
+                return answer(input as Batch);
+              }
+            : undefined,
+        );
+      },
+    });
+    yield* Effect.gen(function* () {
+      const knowledge = yield* ProjectKnowledge.ProjectKnowledge;
+      const sql = yield* SqlClient.SqlClient;
+      yield* createProject(projectId);
+      const ids = Array.from({ length: 130 }, (_, index) =>
+        ProjectFactId.make(`fact-${index.toString().padStart(3, "0")}`),
+      );
+      for (const id of ids.toReversed())
+        yield* knowledge.mutate(createFact(projectId, id), { kind: "user" });
+      yield* sql`UPDATE project_knowledge_facts SET trust = 0.75, updated_at = '1970-01-01T00:00:00.000Z' WHERE project_id = ${projectId}`;
+      yield* sql`UPDATE project_knowledge_facts SET trust = 0.5 WHERE project_id = ${projectId} AND id = 'fact-129'`;
+      const search = (key: string, factCursor?: { requestId: CommandId; offset: number }) =>
+        knowledge.search({
+          projectId,
+          query: "tenant cache",
+          requestId: CommandId.make(key),
+          limit: 2,
+          ...(factCursor ? { factCursor } : {}),
+        });
+      const available = (result: ProjectKnowledgeSearchResult) =>
+        result.facts.state === "available" ? result.facts : assert.fail("Search must rank facts");
+      const idsOf = (result: ProjectKnowledgeSearchResult) =>
+        available(result).matches.map(({ fact }) => fact.id);
+
+      const first = yield* search("first");
+      assert.deepEqual(idsOf(first), [ids[129], ids[0]]);
+      assert.equal(available(first).matches[0]!.score.combined, 0.5);
+      assert.deepEqual(
+        batches.map(({ candidates }) => candidates.length),
+        [128, 2],
+      );
+      for (const candidate of batches.flatMap(({ candidates }) => candidates))
+        assert.hasAllKeys(candidate, [
+          "lexical",
+          "holographic",
+          "tokenOverlap",
+          "trust",
+          "temporalDecay",
+          "reinforcement",
+        ]);
+
+      answer = () => Effect.fail(new FeatureServiceError({ reason: "unavailable" }));
+      assert.deepEqual(idsOf(yield* search("first")), idsOf(first));
+      assert.deepEqual(idsOf(yield* search("second", available(first).nextCursor!)), [
+        ids[1],
+        ids[2],
+      ]);
+      assert.lengthOf(batches, 2);
+
+      const scores = (score: unknown) => (batch: Batch) =>
+        Effect.succeed({ scores: batch.candidates.map(() => score) });
+      for (const [name, invalid] of [
+        ["unavailable", answer],
+        ["short", () => Effect.succeed({ scores: [1] })],
+        ["not-finite", scores(Number.NaN)],
+        ["negative", scores(-0.1)],
+        ["too-large", scores(1.6)],
+      ] as const) {
+        answer = invalid;
+        const failure = yield* Effect.flip(search(name));
+        assert.equal(failure.reason, "scoring", name);
+        answer = scores(1);
+        // A refused ranking leaves no receipt, so the same request can be retried.
+        assert.deepEqual(idsOf(yield* search(name)), [ids[0], ids[1]], name);
+      }
+
+      declared = false;
+      const calls = batches.length;
+      const builtIn = available(yield* search("undeclared"));
+      assert.notInclude(
+        builtIn.matches.map(({ fact }) => fact.id),
+        ids[129],
+      );
+      assert.lengthOf(batches, calls);
+    }).pipe(
+      Effect.provide(layerTest),
+      Effect.provideService(FeaturePlanners.FeaturePlanners, planner),
+      Effect.provideService(HostProcess.Environment, {
+        T3CODE_PROJECT_MEMORY_PLUGIN: "example/memory",
+      }),
+    );
+  }),
 );
 
 it.effect("recall preserves trust order for equally covered eligible near-duplicates", () =>

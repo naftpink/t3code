@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- a directory junction needs no privilege on Windows.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { expect, it } from "effect-rstest";
 import {
   EnvironmentId,
   EventId,
@@ -10,6 +10,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  ThreadPolicyRefusal,
   type ModelSelection,
   type OrchestrationV2ThreadShell,
   type RuntimeMode,
@@ -28,6 +29,7 @@ import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import { ThreadPolicyDelegationRefusal } from "../../../plugins/ThreadPolicyRegistry.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
@@ -59,11 +61,13 @@ const clientLaunchHarness = (input: {
   readonly hostedAppUrl?: string;
   /** The orchestrator refuses the new thread's mode, as under a managed ceiling. */
   readonly refusedByCeiling?: true;
+  readonly launchRefusal?: ThreadPolicyRefusal;
   /** A thread making the call, instead of a client. */
   readonly callerThread?: OrchestrationV2ThreadShell;
   readonly isScratchProject?: (projectId: ProjectId) => boolean;
   readonly onDeleteProject?: (projectId: ProjectId) => void;
   readonly importThread?: ThreadImportService.ThreadImportService["Service"]["importThread"];
+  readonly admitDelegation?: ThreadManagement.ThreadManagementService["Service"]["admitDelegation"];
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const clientSessionId = input.clientSessionId ?? "session-1";
@@ -136,6 +140,7 @@ const clientLaunchHarness = (input: {
     Effect.map(ThreadManagement.ThreadManagementService, (real) =>
       ThreadManagement.ThreadManagementService.of({
         ...real,
+        ...(input.admitDelegation === undefined ? {} : { admitDelegation: input.admitDelegation }),
         // A thread exists once a launch started it.
         getThreadShell: (threadId) => {
           if (threadId === input.callerThread?.id) return Effect.succeed(input.callerThread);
@@ -151,6 +156,18 @@ const clientLaunchHarness = (input: {
                 },
           );
         },
+        getThreadRecords: (threadId, kinds, options) => {
+          const launch = input.launched.find((candidate) => candidate.threadId === threadId);
+          if (launch === undefined) return real.getThreadRecords(threadId, kinds, options);
+          return Effect.succeed(
+            idleThreadProjection({
+              ...liveThreadShell(launch.threadId!),
+              projectId: launch.projectId,
+              modelSelection: launch.modelSelection ?? modelSelection,
+              deletedAt: null,
+            }),
+          );
+        },
       }),
     ),
   ).pipe(Layer.provide(layerSupport));
@@ -163,20 +180,22 @@ const clientLaunchHarness = (input: {
         checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
         launch: (launch) => {
           input.launched.push(launch);
-          if (input.refusedByCeiling) {
+          if (input.refusedByCeiling || input.launchRefusal !== undefined) {
             return Effect.fail(
               new ThreadLaunch.ThreadLaunchError({
                 operation: "create-thread",
                 commandId: launch.commandId,
                 projectId: launch.projectId,
-                cause: new OrchestratorRuntimeModeAboveCeilingError({
-                  commandId: launch.commandId,
-                  threadId: launch.threadId ?? ThreadId.make("thread:refused"),
-                  refused: "mode",
-                  runtimeMode: launch.runtimeMode,
-                  maxRuntimeMode: "approval-required",
-                  organization: "Example Corp",
-                }),
+                cause:
+                  input.launchRefusal ??
+                  new OrchestratorRuntimeModeAboveCeilingError({
+                    commandId: launch.commandId,
+                    threadId: launch.threadId ?? ThreadId.make("thread:refused"),
+                    refused: "mode",
+                    runtimeMode: launch.runtimeMode,
+                    maxRuntimeMode: "approval-required",
+                    organization: "Example Corp",
+                  }),
               }),
             );
           }
@@ -297,6 +316,91 @@ const clientLaunchHarness = (input: {
   });
 };
 
+it.effect("work delegated from a linked environment answers to this project's policy", () =>
+  Effect.gen(function* () {
+    const asked: Array<unknown> = [];
+    let refusing = true;
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const parent = {
+      environmentId: EnvironmentId.make("remote"),
+      threadId: ThreadId.make("coordinator"),
+      title: "Coordinator",
+    };
+    const requested = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-opus",
+      options: [{ id: "effort", value: "max" }],
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { projectId, call } = yield* clientLaunchHarness({
+          runtimeModeCeiling: "full-access",
+          launched,
+          linkedSender: parent,
+          admitDelegation: ({ policy, request }) => {
+            asked.push({ policy, request });
+            return refusing
+              ? Effect.fail(
+                  new ThreadPolicyDelegationRefusal({
+                    policy: "example/budget",
+                    reason: "denied",
+                    detail: "Use claude-sonnet at low effort.",
+                  }),
+                )
+              : Effect.void;
+          },
+        });
+        const launch = () =>
+          call("t3_thread_launch", {
+            projectId,
+            title: "Review",
+            message: "Review the private diff",
+            modelSelection: requested,
+            delegatedFrom: parent,
+            clientRequestId: "delegate:review",
+          }).pipe(Effect.map((events) => events.at(-1)?.result));
+
+        expect(yield* launch()).toMatchObject({
+          code: "delegation_denied",
+          message: expect.stringContaining("Use claude-sonnet at low effort."),
+        });
+        expect(launched).toHaveLength(0);
+        expect(asked).toEqual([
+          {
+            policy: { type: "project-default", projectId },
+            request: {
+              phase: "before-delegation",
+              route: "incoming",
+              caller: { environmentId: parent.environmentId, threadId: parent.threadId },
+              project: { environmentId, projectId },
+              requested: {
+                providerInstanceId: requested.instanceId,
+                model: requested.model,
+                options: requested.options,
+              },
+              resolved: {
+                providerInstanceId: requested.instanceId,
+                model: requested.model,
+                options: requested.options,
+              },
+            },
+          },
+        ]);
+        expect(JSON.stringify(asked)).not.toContain("private diff");
+
+        refusing = false;
+        expect(yield* launch()).toMatchObject({ projectId });
+        expect(launched).toHaveLength(1);
+
+        // The accepted launch replays even after this project's policy tightens.
+        refusing = true;
+        expect(yield* launch()).toMatchObject({ projectId, threadId: launched[0]?.threadId });
+        expect(asked).toHaveLength(2);
+      }),
+    );
+  }),
+);
+
 it.effect(
   "a client launches with the project's default model and mode, capped at its ceiling",
   () =>
@@ -315,9 +419,11 @@ it.effect(
           readonly hostedAppUrl?: string;
           readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
           readonly refusedByCeiling?: true;
+          readonly launchRefusal?: ThreadPolicyRefusal;
         },
       ) {
-        const { targeted, overrideModel, hostedAppUrl, refusedByCeiling, ...input } = params;
+        const { targeted, overrideModel, hostedAppUrl, refusedByCeiling, launchRefusal, ...input } =
+          params;
         const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
         return yield* Effect.scoped(
           Effect.gen(function* () {
@@ -329,6 +435,7 @@ it.effect(
               ...(overrideModel === undefined ? {} : { overrideModel }),
               ...(hostedAppUrl === undefined ? {} : { hostedAppUrl }),
               ...(refusedByCeiling === undefined ? {} : { refusedByCeiling }),
+              ...(launchRefusal === undefined ? {} : { launchRefusal }),
             });
             const result = yield* call(
               "t3_thread_launch",
@@ -447,6 +554,18 @@ it.effect(
       expect(managed.result).toMatchObject({
         code: "invalid_request",
         message: "Example Corp limits threads to Supervised.",
+      });
+      const refused = yield* launchWith("full-access", "full-access", {
+        title: "Fix",
+        launchRefusal: new ThreadPolicyRefusal({
+          threadId: ThreadId.make("thread:refused"),
+          reason: "unavailable",
+          detail: "settings.json was rejected.",
+        }),
+      });
+      expect(refused.result).toMatchObject({
+        code: "invalid_request",
+        message: "settings.json was rejected.",
       });
     }),
 );

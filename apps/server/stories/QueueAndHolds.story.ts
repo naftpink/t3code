@@ -1,5 +1,5 @@
-import { assert, describe, it } from "@effect/vitest";
-import { ProviderInstanceId, ScheduledTaskId } from "@t3tools/contracts";
+import { assert, describe, it } from "effect-rstest";
+import { ComposerContextId, ProviderInstanceId, ScheduledTaskId } from "@t3tools/contracts";
 
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
@@ -46,6 +46,31 @@ describe("Spec: Queue and Holds", () => {
     },
   );
 
+  it.effect("refuses to queue plugin context that was read for an immediate turn", () => {
+    const t1 = Thread.ref("queued-plugin-context");
+    return Story.make({ name: "queued-plugin-context" })(
+      Story.runningTurn(t1, "active"),
+      Story.when(
+        Thread.queue(t1, "Compare [Build](t3-context://v1/plugin/build)", {
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                kind: "plugin",
+                contextId: ComposerContextId.make("build"),
+                label: "Build",
+                payload: { prepared: { releaseId: "v1", text: "Build passed", sources: [] } },
+              },
+            ],
+          },
+        }),
+      ),
+      Story.rejected("OrchestratorDispatchError", /cannot wait in the queue/),
+      Story.runs(t1, ["running"]),
+    );
+  });
+
   it.effect("releases held agent messages once a later run completes, not the user's", () => {
     const story = Story.make({ name: "queue-release-held-agent" });
     const t1 = Thread.ref("held-agent");
@@ -54,6 +79,8 @@ describe("Spec: Queue and Holds", () => {
       Story.when(
         Thread.queue(t1, "agent-issue", { createdBy: "agent", creationSource: "server" }),
         Thread.queue(t1, "user-follow-up"),
+        // The person still waits on their message after an agent rewrites it.
+        Thread.editQueued(t1, 1, { text: "rewritten-follow-up", createdBy: "agent" }),
       ),
       Story.emit(Provider.turnFailed(t1, { message: "transient 502" })),
       Story.runs(t1, ["failed", "queued:held", "queued:held"]),
@@ -65,8 +92,33 @@ describe("Spec: Queue and Holds", () => {
       Story.turnStarts(t1, /agent-issue$/),
       Story.emit(Provider.turnCompleted(t1)),
       Story.runs(t1, ["failed", "queued:held", "completed", "completed"]),
+      Story.when(Thread.settle(t1)),
+      Story.rejected("OrchestratorDispatchError", /has a queued message/),
+      Story.runs(t1, ["failed", "queued:held", "completed", "completed"]),
     );
   });
+
+  it.effect(
+    "keeps a person's agent-edited message for them when a steer does not deliver it",
+    () => {
+      const t1 = Thread.ref("edited-steer");
+      return Story.make({ name: "edited-steer" })(
+        Story.runningTurn(t1, "active"),
+        Story.when(
+          Thread.queue(t1, "mine"),
+          Thread.editQueued(t1, 0, { text: "rewritten", createdBy: "agent" }),
+          Thread.promoteQueued(t1, 0),
+        ),
+        Story.call(Provider.steerTurn, { threadId: t1 }),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.emit(Provider.turnFailed(t1, { message: "transient 502" })),
+        Story.runs(t1, ["failed", "cancelled", "queued:held"]),
+        Story.when(Thread.settle(t1)),
+        Story.rejected("OrchestratorDispatchError", /has a queued message/),
+        Story.runs(t1, ["failed", "cancelled", "queued:held"]),
+      );
+    },
+  );
 
   it.effect.each(["the reset passes", "the user resumes"] as const)(
     "holds a limited provider's queue through another provider's turn until %s",
@@ -307,6 +359,48 @@ describe("Spec: Queue and Holds", () => {
       Story.emit(Provider.turnRunning(t1)),
       Story.emit(Provider.turnCompleted(t1)),
       Story.runs(t1, ["completed", "completed", "cancelled"]),
+    );
+  });
+
+  it.effect("cancels a queued run named by an interrupt and keeps the order of the rest", () => {
+    const t1 = Thread.ref("interrupt-queued");
+    return Story.make({ name: "interrupt-queued" })(
+      Story.runningTurn(t1, "active"),
+      Story.when(
+        Thread.queue(t1, "never sent"),
+        Thread.queue(t1, "second"),
+        Thread.queue(t1, "third"),
+        Thread.interrupt(t1, { queued: 0 }),
+      ),
+      Story.runs(t1, ["running", "cancelled", "queued", "queued"]),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "second"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "third"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "cancelled", "completed", "completed"]),
+    );
+  });
+
+  it.effect("a Stop that names a queued run holds the user's messages, not an agent's", () => {
+    const t1 = Thread.ref("stop-queued");
+    return Story.make({ name: "stop-queued" })(
+      Story.runningTurn(t1, "active"),
+      Story.when(
+        Thread.queue(t1, "from an agent", { createdBy: "agent", creationSource: "mcp" }),
+        Thread.queue(t1, "mine"),
+        Thread.queue(t1, "mine too"),
+        Thread.interrupt(t1, { queued: 0, holdQueue: true }),
+        Thread.interrupt(t1, { queued: 0, holdQueue: true }),
+      ),
+      Story.runs(t1, ["running", "cancelled", "queued:held", "queued:held"]),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "cancelled", "queued:held", "queued:held"]),
+      Story.when(Thread.resumeQueue(t1)),
+      Story.turnStarts(t1, "mine"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "mine too"),
+      Story.emit(Provider.turnCompleted(t1)),
     );
   });
 });

@@ -1,0 +1,579 @@
+import {
+  PluginOperationJson,
+  ProviderOptionSelections,
+  TextGenerationError,
+} from "@t3tools/contracts";
+import type { FeatureTaskClaim } from "@t3tools/plugin-api/feature-domain";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import {
+  type FeatureGeneration,
+  FeatureGenerationError,
+  FeatureGenerationPolicy,
+  FeatureProviderSelection,
+  type FeatureGenerationCapabilities,
+  type FeatureGenerationRequest,
+  type FeatureProviderRequest,
+} from "@t3tools/plugin-api/feature-generation";
+import * as Context from "effect/Context";
+import { canReplayPrompt } from "@t3tools/provider-core/server/conversationEvidence";
+import type { WorkspaceAccess } from "./FeatureProjectRepositories.ts";
+import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as FeatureProviderDispatches from "../textGeneration/FeatureProviderDispatches.ts";
+import * as FeatureProviders from "../textGeneration/FeatureProviders.ts";
+import * as TextGenerators from "../textGeneration/TextGenerators.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as GenerationWorkspace from "./GenerationWorkspace.ts";
+
+export interface GenerationTaskBinding {
+  readonly claim: FeatureTaskClaim;
+  readonly workspaceAccess?: WorkspaceAccess;
+  readonly isCurrent: () => boolean;
+  readonly admitted: Effect.Effect<boolean>;
+  readonly sourcesCurrent?: (phase: "dispatch" | "delivery") => Effect.Effect<boolean>;
+  /** The user's settings refused a call, so another attempt at this task would be refused too. */
+  readonly onRefused?: () => void;
+  /** A decoded answer whose input did not include the host's live thread history. */
+  readonly onDelivered?: () => void;
+}
+
+type TaskGenerationService = FeatureGeneration["Service"] & {
+  readonly withDispatchAdmission: <A, E, R>(
+    check: Effect.Effect<void, FeatureGenerationError>,
+    operation: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
+};
+
+const DispatchAdmission = Context.Reference<
+  Effect.Effect<void, FeatureGenerationError> | undefined
+>("t3/plugins/GenerationPort/DispatchAdmission", { defaultValue: () => undefined });
+
+const withDispatchAdmission: TaskGenerationService["withDispatchAdmission"] = (check, operation) =>
+  Effect.contextWith((context: Context.Context<never>) =>
+    // The plugin must not inherit the transport's credentials, HTTP client or usage reporter.
+    Effect.provideService(operation, DispatchAdmission, Effect.setContext(check, context)),
+  );
+
+const maxOutputTokens = 16_384;
+const maxTimeoutMs = 30_000;
+const maxPromptBytes = 65_536;
+const defaultOutputTokens = 4_096;
+const maxWorkspaceFiles = 4;
+const historyMessages = 24;
+const historyMessageChars = 4_096;
+const maxSelectionTokens = 96;
+
+const Request = Schema.Struct({
+  prompt: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(32_768)),
+  purpose: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(128))),
+  timeoutMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxTimeoutMs })),
+  ),
+  output: Schema.Unknown,
+});
+const GeneratorSelection = Schema.Struct({
+  instanceId: FeatureProviderSelection.fields.instanceId,
+  model: FeatureProviderSelection.fields.model,
+  options: Schema.optionalKey(ProviderOptionSelections),
+});
+const decodeProviderRequest = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    ...Request.fields,
+    modelSelection: Schema.Struct({
+      ...FeatureProviderSelection.fields,
+      revision: Schema.optionalKey(FeatureProviderSelection.fields.revision),
+    }),
+  }),
+  { onExcessProperty: "error" },
+);
+const decodeGeneratorRequest = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    ...Request.fields,
+    modelSelection: GeneratorSelection,
+    policy: FeatureGenerationPolicy,
+    workspaceFiles: Schema.optionalKey(
+      Schema.Array(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(512))).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(maxWorkspaceFiles),
+      ),
+    ),
+    maxOutputTokens: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxOutputTokens })),
+    ),
+  }),
+  { onExcessProperty: "error" },
+);
+const decodeGeneratorSelection = Schema.decodeUnknownEffect(GeneratorSelection, {
+  onExcessProperty: "error",
+});
+const decodeJson = Schema.decodeUnknownEffect(PluginOperationJson);
+const isFeatureGenerationError = Schema.is(FeatureGenerationError);
+const encodeSchemaDocument = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const boundedPrompt = new TextEncoder();
+const promptBytes = (prompt: string) => boundedPrompt.encode(prompt).byteLength;
+const WorkspaceFileSelection = Schema.Struct({
+  readWorkspaceFiles: Schema.Array(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxWorkspaceFiles - 1 })),
+  ).check(Schema.isMaxLength(maxWorkspaceFiles)),
+});
+const encodeJsonLine = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+const capabilities: FeatureGenerationCapabilities = Object.freeze({
+  tools: Object.freeze(["none", "read-only"] as const),
+  history: Object.freeze(["isolated", "thread"] as const),
+  workspace: Object.freeze(["none", "read-only"] as const),
+  userInstructions: Object.freeze(["none"] as const),
+  maxOutputTokens,
+  maxTimeoutMs,
+  maxPromptBytes,
+});
+const withInstructions: FeatureGenerationCapabilities = Object.freeze({
+  ...capabilities,
+  userInstructions: Object.freeze(["none", "inherit"] as const),
+});
+
+export class GenerationPort extends Context.Service<
+  GenerationPort,
+  {
+    readonly forTask: (
+      binding: GenerationTaskBinding,
+    ) => Effect.Effect<TaskGenerationService, never, Scope.Scope>;
+  }
+>()("t3/plugins/GenerationPort") {}
+
+const invalidInput = () => new FeatureGenerationError({ code: "invalid-input", retryable: false });
+const invalidOutput = () =>
+  new FeatureGenerationError({ code: "invalid-output", retryable: false });
+const unsupported = () => new FeatureGenerationError({ code: "unsupported", retryable: false });
+const stale = () => new FeatureGenerationError({ code: "stale", retryable: false });
+const internal = () => new FeatureGenerationError({ code: "internal", retryable: false });
+const generationError = (error: FeatureGenerationError | TextGenerationError) =>
+  error._tag === "FeatureGenerationError"
+    ? error
+    : isFeatureGenerationError(error.cause)
+      ? error.cause
+      : new FeatureGenerationError({
+          code: error.kind !== undefined ? "invalid-output" : "provider",
+          retryable: false,
+        });
+
+const generationAdmissionError = (cause: FeatureGenerationError) =>
+  new TextGenerationError({
+    operation: "generateFeature",
+    detail: "The generation task is no longer current.",
+    cause,
+  });
+
+const formatPrompt = Effect.fn("GenerationPort.formatPrompt")(function* (
+  prompt: string,
+  output: Schema.Codec<unknown, unknown>,
+) {
+  if (!Schema.isSchema(output)) return yield* invalidInput();
+  const schemaDocument = yield* Effect.try({
+    try: () => {
+      const document = Schema.toJsonSchemaDocument(Schema.toEncoded(output), {
+        onExcessProperty: "error",
+      });
+      return {
+        ...document.schema,
+        ...(document.definitions ? { $defs: document.definitions } : {}),
+      };
+    },
+    catch: invalidInput,
+  });
+  const schema = yield* encodeSchemaDocument(schemaDocument).pipe(Effect.mapError(invalidInput));
+  const complete = prompt + "\n\nReturn only JSON matching this schema:\n" + schema;
+  if (boundedPrompt.encode(complete).byteLength > maxPromptBytes) return yield* invalidInput();
+  return complete;
+});
+
+const make = Effect.gen(function* () {
+  const providers = yield* FeatureProviders.FeatureProviders;
+  const generators = yield* TextGenerators.TextGenerators;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const dispatches = yield* FeatureProviderDispatches.make;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const vcs = yield* VcsProcess.VcsProcess;
+  const sql = yield* SqlClient.SqlClient;
+
+  return GenerationPort.of({
+    forTask: Effect.fn("GenerationPort.forTask")(function* ({
+      claim,
+      workspaceAccess,
+      isCurrent,
+      admitted,
+      sourcesCurrent,
+      onRefused,
+      onDelivered,
+    }) {
+      const scope = yield* Effect.scope;
+      const fence = EffectOutbox.taskClaimFence(claim);
+      let open = true;
+      yield* Scope.addFinalizer(
+        scope,
+        Effect.sync(() => {
+          open = false;
+        }),
+      );
+
+      const assertCurrent = Effect.fn("GenerationPort.assertCurrent")(function* () {
+        if (!open || !isCurrent()) {
+          return yield* new FeatureGenerationError({ code: "stale", retryable: false });
+        }
+        const current = yield* outbox.isClaimCurrent(fence).pipe(
+          Effect.tapError((error) =>
+            Effect.logError("Could not verify feature generation claim.", {
+              operation: error.operation,
+            }),
+          ),
+          Effect.mapError(() => new FeatureGenerationError({ code: "internal", retryable: true })),
+        );
+        if (!current || !(yield* admitted) || !open || !isCurrent()) {
+          return yield* new FeatureGenerationError({ code: "stale", retryable: false });
+        }
+      });
+
+      const checkSources = Effect.fn("GenerationPort.checkSources")(function* (
+        phase: "dispatch" | "delivery",
+      ) {
+        if (sourcesCurrent && !(yield* sourcesCurrent(phase))) {
+          return yield* new FeatureGenerationError({ code: "stale", retryable: false });
+        }
+      });
+      const beforeDispatch = Effect.gen(function* () {
+        yield* checkSources("dispatch");
+        // Before the plugin's check: it may record the call as sent, so a later refusal would
+        // look like a charge.
+        yield* dispatches.admit(claim.pluginId);
+        const check = yield* DispatchAdmission;
+        if (check) yield* check;
+      });
+      // Evidence reads and the ledger may suspend while the user withdraws consent or cancels.
+      const stillAllowed = Effect.suspend(() =>
+        checkSources("dispatch").pipe(Effect.andThen(assertCurrent())),
+      );
+
+      const { projectId, threadId } = claim.scope;
+      // One read snapshot keeps the workspace and the history revision from disagreeing.
+      const readSource = (withHistoryRevision: boolean) =>
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const project = yield* projects.get(projectId).pipe(Effect.mapError(internal));
+              const thread = yield* projections
+                .getThreadShell(threadId)
+                .pipe(Effect.mapError(internal));
+              if (
+                Option.isNone(project) ||
+                thread === null ||
+                thread.projectId !== projectId ||
+                thread.deletedAt !== null
+              ) {
+                return yield* stale();
+              }
+              return {
+                updatedAt: thread.updatedAt,
+                cwd: thread.worktreePath ?? project.value.workspaceRoot,
+                worktreePath: thread.worktreePath,
+                historyRevision: withHistoryRevision
+                  ? yield* projections.getTimelineRevision(threadId).pipe(Effect.mapError(internal))
+                  : undefined,
+              };
+            }),
+          )
+          .pipe(
+            NodeSqliteClient.readOnly,
+            Effect.catchTags({ SqlError: () => Effect.fail(internal()) }),
+          );
+      type Source = Effect.Success<ReturnType<typeof readSource>>;
+      const sourceUnchanged = Effect.fn("GenerationPort.sourceUnchanged")(function* (
+        before: Source,
+        history: FeatureGenerationPolicy["history"],
+        historyRevision: number | undefined,
+      ) {
+        const after = yield* readSource(historyRevision !== undefined);
+        if (
+          after.cwd !== before.cwd ||
+          (history === "thread" && !Equal.equals(after.updatedAt, before.updatedAt)) ||
+          after.historyRevision !== historyRevision
+        ) {
+          return yield* stale();
+        }
+      });
+      const readHistory = Effect.fn("GenerationPort.readHistory")(function* (budget: number) {
+        const page = yield* projections.getTimelinePage(threadId, {
+          view: "messages",
+          beforePosition: Number.POSITIVE_INFINITY,
+          limit: historyMessages,
+        });
+        const header = "\n\nRecent thread messages (JSON lines):\n";
+        let size = promptBytes(header);
+        const lines: string[] = [];
+        for (const { item } of page.items.toReversed()) {
+          if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+          if (item.type === "user_message" && !canReplayPrompt(item)) continue;
+          if (item.textOmitted || (item.type === "assistant_message" && item.streaming)) continue;
+          const role = item.type === "user_message" ? "user" : "assistant";
+          const line = yield* encodeJsonLine({
+            role,
+            text: item.text.slice(-historyMessageChars),
+          });
+          size += promptBytes(line) + 1;
+          if (size > budget) break;
+          lines.push(line);
+        }
+        return lines.length === 0 ? "" : header + lines.toReversed().join("\n");
+      }, Effect.mapError(internal));
+      const readHistoryRevision = Effect.suspend(() =>
+        projections.getTimelineRevision(threadId),
+      ).pipe(Effect.mapError(internal));
+
+      const execute = Effect.fn("GenerationPort.execute")(function* <Output>(
+        effect: Effect.Effect<unknown, FeatureGenerationError | TextGenerationError>,
+        output: Schema.Codec<Output, unknown>,
+        timeoutMs: number | undefined,
+        usesThreadHistory: boolean,
+      ) {
+        const request = Effect.gen(function* () {
+          yield* assertCurrent();
+          const received = yield* effect.pipe(Effect.mapError(generationError));
+          yield* assertCurrent();
+          yield* checkSources("delivery");
+          const json = yield* decodeJson(received).pipe(Effect.mapError(invalidOutput));
+          const value = yield* Schema.decodeEffect(output, { onExcessProperty: "error" })(
+            json,
+          ).pipe(Effect.mapError(invalidOutput));
+          yield* assertCurrent();
+          return value;
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: timeoutMs ?? maxTimeoutMs,
+            orElse: () => new FeatureGenerationError({ code: "deadline", retryable: false }),
+          }),
+          Effect.tapError(({ code }) =>
+            Effect.sync(() => {
+              if (code === "background-off" || code === "daily-limit") onRefused?.();
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.flatMap(dispatches.nothingSent(claim), (notSent) =>
+              Effect.fail(
+                notSent
+                  ? new FeatureGenerationError({
+                      code: error.code,
+                      retryable: error.retryable,
+                      notSent,
+                    })
+                  : error,
+              ),
+            ),
+          ),
+        );
+        const answer = yield* Effect.acquireUseRelease(
+          Effect.forkIn(request, scope),
+          Fiber.join,
+          Fiber.interrupt,
+        );
+        if (!usesThreadHistory) onDelivered?.();
+        return answer;
+      });
+
+      return {
+        withDispatchAdmission,
+        provider: {
+          models: Effect.gen(function* () {
+            yield* assertCurrent();
+            const choices = yield* providers.models(claim.scope.projectId);
+            yield* assertCurrent();
+            return choices;
+          }),
+          generate: Effect.fn("FeatureGeneration.provider.generate")(function* <Output>(
+            request: FeatureProviderRequest<Output>,
+          ) {
+            const input = yield* decodeProviderRequest(request).pipe(Effect.mapError(invalidInput));
+            const prompt = yield* formatPrompt(input.prompt, request.output);
+            const { revision, ...modelSelection } = input.modelSelection;
+            return yield* execute(
+              providers.generate({
+                claim,
+                modelSelection,
+                revision,
+                prompt,
+                outputSchema: Schema.toEncoded(request.output),
+                assertCurrent,
+                beforeDispatch,
+                stillAllowed,
+              }),
+              request.output,
+              input.timeoutMs,
+              false,
+            );
+          }),
+        },
+        capabilities: Effect.fn("FeatureGeneration.capabilities")(function* (selection) {
+          const selected = yield* decodeGeneratorSelection(selection).pipe(
+            Effect.mapError(invalidInput),
+          );
+          yield* assertCurrent();
+          const runner =
+            Object.keys(selected.options ?? {}).length === 0
+              ? yield* generators.featureRunner(selected.instanceId)
+              : undefined;
+          if (runner === undefined) return yield* unsupported();
+          yield* assertCurrent();
+          return runner.featureInstructions === undefined ? capabilities : withInstructions;
+        }),
+        generate: Effect.fn("FeatureGeneration.generate")(function* <Output>(
+          request: FeatureGenerationRequest<Output>,
+        ) {
+          const input = yield* decodeGeneratorRequest(request).pipe(Effect.mapError(invalidInput));
+          const { modelSelection, policy, workspaceFiles } = input;
+          const outputTokens = input.maxOutputTokens ?? defaultOutputTokens;
+          if (
+            Object.keys(modelSelection.options ?? {}).length !== 0 ||
+            (policy.tools === "read-only" && policy.workspace !== "read-only")
+          ) {
+            return yield* unsupported();
+          }
+          if (
+            (policy.workspace === "read-only") !== (workspaceFiles !== undefined) ||
+            (policy.tools === "read-only" && outputTokens < 2)
+          ) {
+            return yield* invalidInput();
+          }
+          const route = {
+            instanceId: modelSelection.instanceId,
+            model: modelSelection.model,
+            revision: "configured-http",
+          };
+          const operation = Effect.gen(function* () {
+            let source: Source | undefined;
+            let grant: Effect.Success<ReturnType<WorkspaceAccess>> | undefined;
+            let historyRevision: number | undefined;
+            const runner = yield* generators.featureRunner(modelSelection.instanceId);
+            if (runner === undefined) return yield* unsupported();
+            const checks = Effect.gen(function* () {
+              yield* runner.checkConfig;
+              yield* assertCurrent();
+              yield* beforeDispatch;
+            });
+            const recheck = Effect.gen(function* () {
+              yield* stillAllowed;
+              yield* runner.checkConfig;
+              if (source !== undefined)
+                yield* sourceUnchanged(source, policy.history, historyRevision);
+              if (grant) {
+                yield* grant.verify.pipe(Effect.mapError(stale));
+                yield* assertCurrent();
+              }
+            });
+            const dispatch = yield* dispatches.open(claim, route, assertCurrent());
+            const send = <S extends Schema.Top>(
+              prompt: string,
+              outputSchema: S,
+              maxOutputTokens: number,
+              step?: FeatureProviderDispatches.DispatchStep,
+            ) =>
+              dispatch(
+                (gate) =>
+                  runner({
+                    operation: "generateFeature",
+                    cwd: "",
+                    modelSelection,
+                    prompt,
+                    outputSchema,
+                    maxOutputTokens,
+                    beforeDispatch: gate(checks, recheck).pipe(
+                      Effect.mapError((error) =>
+                        error._tag === "FeatureGenerationError"
+                          ? generationAdmissionError(error)
+                          : error,
+                      ),
+                    ),
+                  }),
+                step,
+              );
+
+            let taskPrompt = input.prompt;
+            if (policy.userInstructions === "inherit") {
+              if (runner.featureInstructions === undefined) return yield* unsupported();
+              taskPrompt = `User instructions for this generator:\n${runner.featureInstructions}\n\n${taskPrompt}`;
+            }
+            let prompt = yield* formatPrompt(taskPrompt, request.output);
+            let answerTokens = outputTokens;
+            if (policy.history === "thread" || workspaceFiles !== undefined) {
+              source = yield* readSource(false);
+            }
+            if (source !== undefined && workspaceFiles !== undefined) {
+              if (workspaceAccess) {
+                grant = yield* workspaceAccess(projectId, source.worktreePath).pipe(
+                  Effect.mapError(stale),
+                );
+                if (!grant.checkout) return yield* stale();
+              }
+              let files = workspaceFiles;
+              if (policy.tools === "read-only") {
+                const selectionPrompt =
+                  taskPrompt +
+                  '\n\nSelect the workspace files this task needs. Return only JSON of the form {"readWorkspaceFiles":[0]}, using zero-based indices into this list, or [] to read none. File paths (JSON):\n' +
+                  (yield* encodeJsonLine(files).pipe(Effect.mapError(internal)));
+                if (promptBytes(selectionPrompt) > maxPromptBytes) return yield* invalidInput();
+                const selectionTokens = Math.min(maxSelectionTokens, Math.floor(outputTokens / 2));
+                answerTokens -= selectionTokens;
+                const selection = yield* send(
+                  selectionPrompt,
+                  WorkspaceFileSelection,
+                  selectionTokens,
+                  "workspace-file-selection",
+                );
+                if (selection.readWorkspaceFiles.some((index) => index >= files.length)) {
+                  return yield* invalidOutput();
+                }
+                files = Array.from(new Set(selection.readWorkspaceFiles), (index) => files[index]!);
+              }
+              if (files.length > 0) {
+                prompt += yield* GenerationWorkspace.readFiles(
+                  vcs,
+                  source.cwd,
+                  files,
+                  assertCurrent,
+                  grant?.checkout,
+                );
+                if (grant) yield* grant.verify.pipe(Effect.mapError(stale));
+                if (promptBytes(prompt) > maxPromptBytes) return yield* invalidInput();
+              }
+            }
+            if (policy.history === "thread") {
+              // Sample first so a commit between these reads also invalidates admission.
+              historyRevision = yield* readHistoryRevision;
+              prompt += yield* readHistory(maxPromptBytes - promptBytes(prompt));
+            }
+            const result = yield* send(prompt, PluginOperationJson, answerTokens);
+            if (grant) yield* grant.verify.pipe(Effect.mapError(stale));
+            yield* assertCurrent();
+            return result;
+          }).pipe(Effect.scoped);
+          return yield* execute(
+            operation,
+            request.output,
+            input.timeoutMs,
+            policy.history === "thread",
+          );
+        }),
+      } satisfies TaskGenerationService;
+    }),
+  });
+});
+
+export const layer = Layer.effect(GenerationPort, make);

@@ -1,4 +1,5 @@
 {
+  "1f02c6099b718001": "Przeszukaj aktualną kopię roboczą projektu.",
   "a412efdadf33bfca": "Ten model obsługuje dźwięk. W ustawieniach głosu możesz włączyć oryginalne audio.",
   "86e2b95d33827ca8": "Ustawienia głosu",
   "fb3692e31c480e22": "Nagraj dźwięk",
@@ -502,14 +503,34 @@
     ["number"],
     " wymaga ścieżki w sekcji body, headers lub query oraz wartości."
   ],
+  "87d318b2e20006b7": "Trafia do witryny",
   "56bee13ecd65205d": "Przechowywane bezpiecznie, nigdy niewidoczne dla agenta",
   "ae5217891f33d8de": "Dostęp agenta 24 h",
   "e2e8254c030c566c": "Ukryte przed agentem",
+  "49b211568dc2cce6": "Wypełnia to pole jeden raz i nie wysyła formularza. Potem witryna i agent mogą odczytać wartość.",
   "8e204ff0a93b163a": "Przechowywane poza czatem, w prywatnym pliku, który polecenia tego agenta mogą odczytać przez 24 godziny",
   "a378af4be3c2c500": "Przechowywane poza czatem, w prywatnych plikach, które polecenia tego agenta mogą odczytać przez 24 godziny",
+  "72c6b7436463f88a": "Witryna",
+  "c5b4a12203e1c253": "Pole",
+  "22aa380db6f12f31": "Zapisz bezpiecznie",
+  "985c46316bd863b9": "Zatwierdź wypełnienie",
   "a5d0450a81e31cfa": "Wklej sekret",
   "5b9acf8a434c232e": "Zapisane bezpiecznie i zachowane w prywatności",
+  "a731337cdb37db50": "Zatwierdzono jednorazowe wypełnienie w przeglądarce",
+  "00a4005ffdca4a10": "Użyte przez agenta",
+  "529c1788b5185f6f": "Wygasło. Poproś ponownie",
+  "5481e7b1e73f1dc7": "Minął czas na to wypełnienie w przeglądarce. Agent może poprosić ponownie",
+  "a21e711d7c0fed69": "Odwołano. Poproś ponownie",
+  "d8b429358eefa095": "Strona lub prośba się zmieniła. Agent może poprosić ponownie",
   "383ec0d25615ca90": ["Użyj odwołania 1Password, na przykład ", ["example"], "."],
+  "5fb4815acc6947ae": "Konto",
+  "8da03f673567b074": [
+    "Skrót konta, adres logowania bez ",
+    ["scheme"],
+    " lub identyfikator pokazywany przez ",
+    ["command"],
+    "."
+  ],
   "6e0ac92f285866e9": ["Niedostępne na tym serwerze: ", ["hint"]],
   "a033a865a7861bfe": ["Uwierzytelniono jako ", ["account"], " · ", ["detail"]],
   "c0012a8eed24d513": ["Uwierzytelniono jako ", ["account"]],
@@ -3615,6 +3636,40 @@
   "a9406cb603a18154": "Załączone obrazy",
   "d18a37db2d462005": ["Plik: ", ["name"]],
   "27a6b1d0f7d6626c": "Nowy wątek",
+  "7e964d0182e4a227": "Połącz środowisko, aby zobaczyć jego wtyczki.",
+  "2c67898d16ecc40a": [
+    "Te ustawienia nie ograniczają wtyczek w środowiskach: ",
+    ["environments"],
+    ". Zaktualizuj tam T3 Code, aby z nich korzystać."
+  ],
+  "b1ed4d4af0ef8fc9": "Żadna wtyczka w połączonych środowiskach nie wywołuje modelu w tle.",
+  "178859c4efb64c1b": "Wstrzymano przełącznikiem powyżej.",
+  "fcf3cfbe481eecd2": ["Wstrzymano w środowiskach: ", ["environments"], "."],
+  "ea2b33276d923e40": [
+    "Dzisiejsze wywołania: ",
+    ["calls"],
+    " z ",
+    ["limit"],
+    ". Wstrzymane do północy."
+  ],
+  "4f2e365adce4d421": [
+    "Dzisiejsze wywołania: ",
+    ["calls"],
+    " z ",
+    ["limit"],
+    ", tokeny: ",
+    ["tokens"],
+    ". Wstrzymane do północy."
+  ],
+  "3df8676828a75095": ["Dzisiejsze wywołania: ", ["calls"], " z ", ["limit"]],
+  "4e0ca1147e8feddc": [
+    "Dzisiejsze wywołania: ",
+    ["calls"],
+    " z ",
+    ["limit"],
+    ", tokeny: ",
+    ["tokens"]
+  ],
   "65a50986c7272583": "Tylko do odczytu",
   "9de35f14a75f98a8": "Masz kontrolę",
   "643c9b87c32198a6": "Agent ma kontrolę",
@@ -4082,9 +4137,19 @@
   "d4c2ae84e841347e": ["To usuwa ", ["count"], " zgrupowanych wpisów projektów."],
   "883dcb0264d65bf1": "Te wątki i wszystkie zarchiwizowane wątki zostaną usunięte z T3 Code. Sesje dostawców są zachowywane.",
   "f8991a490732b907": "Wszystkie zarchiwizowane wątki zostaną usunięte z T3 Code. Sesje dostawców są zachowywane.",
-  "bebcd316dae945d9": "To usuwa tylko wpisy projektów, nie pliki na dysku.",
+  "f0f93e6377406b2d": "Dane zapisane przez wtyczki dla tego projektu również zostaną usunięte. Pliki na dysku pozostaną.",
+  "4fa595c89e45eb46": "Dane zapisane przez wtyczki dla tego checkoutu również zostaną usunięte. Pliki na dysku pozostaną.",
   "35dbd4fa0d95b57e": "Inne wpisy w tym zgrupowanym projekcie pozostają nietknięte.",
   "0e54bead1984a4c7": "Tego działania nie można cofnąć.",
+  "59cc440ad0fe73ac": [
+    "Wtyczki nie mogą odczytać ",
+    ["path"],
+    ". Plik .git wskazuje repozytorium, które nie wymienia tego folderu. Jeśli worktree został przeniesiony, uruchom ",
+    ["repair"],
+    " w tym folderze. Jeśli katalog Git znajduje się w innym miejscu, ustaw ",
+    ["setting"],
+    " na ten folder."
+  ],
   "fc2ffe5f298d89fa": "Ta sesja środowiska nie jest już ważna (invalid_credential). Odśwież stronę lub zamknij i otwórz ponownie T3 Code.",
   "f35ed412353e4761": "Środowisko nie odpowiedziało na żądanie PR.",
   "fbd8f6c6e68baa18": "Środowisko zostało usunięte.",
@@ -4231,6 +4296,31 @@
   "a9085ba0260e7e7b": "Ukończone",
   "8faa4d870b9d92cd": "Przerwano",
   "50961c67ff831d25": "Anulowano",
+  "e0d88cd2b1394a36": "Już niedostępne",
+  "b807e170981d616a": "Otwórz pierwotny wątek, aby odpowiedzieć.",
+  "48e82534e6f6302b": "Nie znaleziono zapisanej odpowiedzi. Wyślij ją ponownie lub jeszcze raz sprawdź jej stan.",
+  "09dd3187126d4915": "Odpowiedź mogła zostać zapisana. Sprawdź jej stan przed ponowną odpowiedzią.",
+  "35d467ce9a3ccdbe": "Zapisywanie odpowiedzi…",
+  "5fa3e146fc9bf087": "To połączenie nie pozwala zatwierdzić ani odrzucić tej prośby.",
+  "be748ff005091ead": "Odpowiedź nie została przyjęta. Prośba mogła się zmienić.",
+  "0a4087a49999bc9d": "Wbudowany czat",
+  "a7cf1b9a8ae7570b": "Rozpoczyna nowe wątki jako zwykłe czaty.",
+  "e924b08b4c9577cc": "Domyślna dystrybucji",
+  "245d86d821ce389b": [
+    "Domyślna dystrybucji nie może działać w: ",
+    ["environments"],
+    ". Nowe wątki, które jej używają, są tam odrzucane."
+  ],
+  "f4e0ab0625ab5237": [
+    "Domyślna dystrybucji nie jest zadeklarowana w: ",
+    ["environments"],
+    ". Nowe wątki, które jej używają, są tam odrzucane."
+  ],
+  "c16414475330f80b": [
+    "Nie wiadomo, czy domyślna dystrybucji jest zadeklarowana w: ",
+    ["environments"],
+    "."
+  ],
   "ca61934875e62c42": "Uruchamianie",
   "4124c529476df32b": [["label"], " ", ["elapsed"]],
   "afb937fdab286709": [["label"], " za ", ["elapsed"]],
@@ -6332,6 +6422,7 @@
   "2f7cc468e7ae06d8": ["Zmieniono ", ["fileName"]],
   "d4471bc42477dbff": "Przeszukano internet",
   "9e804a6f336ca577": "Poproszono o zatwierdzenie",
+  "b18e3e588eda37c4": "Zatwierdzono",
   "07f0df035a3cea89": "Poproszono o odpowiedź",
   "8ddb4a77c3d05bb4": "Zapisano checkpoint",
   "e2927f34730718d0": "Zażądano przerwania",
@@ -6401,6 +6492,8 @@
   "2f203d694df1d443": "Aktualizowanie serwera i sterowanie procesami środowiska.",
   "3784848cc2c6116c": "Sterowanie podglądami",
   "51010804cdb18f40": "Otwieranie podglądów w przeglądarce i hostowanie automatyzacji przeglądarki.",
+  "a88ededddc0b66f2": "Sterowanie natywnymi podglądami",
+  "e6a947490a83a852": "Klikanie w oknach natywnych aplikacji, które agent właśnie zaobserwował.",
   "ea63f60d442e9f7b": "Wyświetlanie diagnostyki i użycia",
   "3643c52a8a8c82e8": "Czytanie diagnostyki procesów, historii zasobów i sumarycznego użycia.",
   "3be8820e21d6191e": "Wyświetlanie terminali",
@@ -6831,6 +6924,7 @@
   "c1301f048c3acc87": "Środowisko, dla którego było przeznaczone, nie jest dostępne na tym urządzeniu.",
   "6e4e458bf87aab2f": "Wróć do dostawcy i spróbuj ponownie.",
   "6201064c845571c1": "Połącz się ponownie ze środowiskiem i spróbuj ponownie.",
+  "d09aef94cbe78986": "Sesje podglądu",
   "973ddef4f49f2163": "Urządzenie",
   "8d7d4c2cb1e435e6": ["Ponawianie dostawcy (", ["progress"], ")"],
   "bbcaa620cee86923": [
@@ -10585,6 +10679,31 @@
   "c073826b4a985c97": "Brak pasującego polecenia.",
   "4d6e99a8f2d89906": "Otwórz ustawienia dostawcy",
   "4a2910e1cc245da8": "Brak dostępnego dostawcy",
+  "f1b4cc4ce9a2542b": [
+    "Rozszerzenie ",
+    ["plugin"],
+    " jest niedostępne, ponieważ nie udało się wczytać wydania jego wtyczki."
+  ],
+  "7cd1851b8c4b8ac9": [
+    "Rozszerzenie ",
+    ["plugin"],
+    " jest niedostępne, ponieważ jego usługi zależą od siebie nawzajem cyklicznie."
+  ],
+  "af830cb34848a8a6": [
+    "Rozszerzenie ",
+    ["plugin"],
+    " jest niedostępne, ponieważ więcej niż jedna wtyczka udostępnia potrzebną mu usługę."
+  ],
+  "67476a8c4fcb9602": [
+    "Rozszerzenie ",
+    ["plugin"],
+    " jest niedostępne, ponieważ żadna wczytana wtyczka nie udostępnia potrzebnej mu usługi."
+  ],
+  "6b78c3df344af36a": [
+    "Rozszerzenie ",
+    ["plugin"],
+    " jest niedostępne, ponieważ wtyczka udostępniająca potrzebną mu usługę jest niedostępna."
+  ],
   "bfe31dadc9126bc6": "Clipboard API jest niedostępne podczas kopiowania identyfikatora wątku opinii Codex.",
   "d76cb55304e8b30c": "Nie udało się skopiować identyfikatora wątku opinii Codex do schowka.",
   "868c5460ca1ae356": "Nie udało się skopiować identyfikatora wątku",
@@ -11358,6 +11477,8 @@
   "aa48b4d278b7fae5": "Edytowanie w kompozytorze",
   "49414ffb9aed57ab": "Usuń z kolejki",
   "de5c52c3f47ff209": "Wysłane przez T3 Code",
+  "8bd12751df232018": "Czeka na rozpoczęcie swojego żądania",
+  "160429f89d0ea1e3": "Otwórz żądanie",
   "ded43a280aed9f20": "Otwórz wątek",
   "7635dd64bbbe10ec": "Otwórz automatyzację",
   "6f0e108a57a89d78": "Pull requesty niedostępne",
@@ -11365,7 +11486,6 @@
   "9d4dd7d1d3c2c1bf": "Zgłoszenia niedostępne",
   "c9036646186708d6": "Zaktualizuj serwer T3 Code tego środowiska, aby przeglądać zgłoszenia.",
   "d11234c744676a1e": ["Pokaż ", ["label"]],
-  "993dcd04611f9571": "Zapisz bezpiecznie",
   "c4e024a0269050de": ["Usuń czat boczny \\\"", ["title"], "\\\"?"],
   "a64b88f40d61fcbb": "To trwale wyczyści jego historię rozmowy.",
   "a35ead4a249eb413": "Nie udało się usunąć czatu bocznego",
@@ -11788,6 +11908,10 @@
   "70821a606b7a7b4f": "Zatrzymaj cały przepływ pracy",
   "14172f88d51d8511": "Niepowodzenie",
   "2a61b633ec5035a5": "Nie ma jeszcze agentów",
+  "615f140af3e7e6c9": "Wstrzymana wiadomość",
+  "7296cbbea2e7347a": "Nie udało się wczytać wiadomości.",
+  "6000065dab7815ee": "Sprawdź stan",
+  "a223243989b0ce86": "Wyślij odpowiedź ponownie",
   "46a1f59b084a6fbe": "Rozpoczynanie",
   "9d5919ee08628e3e": "W toku",
   "e5a415ec6e6134ad": "W kolejce",
@@ -12269,8 +12393,21 @@
   "0c2408352fbf45df": "Nie udało się wysłać wiadomości.",
   "bfc21e2e57c739c5": "Zezwól na ponowienie",
   "63add4da61975ae9": "Poprzednie żądanie może już działać. Najpierw sprawdź jego wątek. Zezwolić na kolejne wysłanie, które może utworzyć duplikat wątku?",
+  "792703989b50b892": ["Pole wiadomości nie mogło przyjąć z powrotem: ", ["items"]],
+  "08f26367974ca76b": "Poczekaj, aż załączniki zostaną przygotowane, i spróbuj ponownie.",
+  "c2f43c16c5902c3b": "Twój tekst tutaj nie jest jeszcze zapisany, więc zostaje.",
+  "89405e0733d6dd00": "Inna wersja tego szkicu",
+  "9241feec85274e44": "Z innej karty albo z wiadomości, która nie została wysłana. Jeśli jej użyjesz, tekst, który tu masz, zostanie zachowany.",
+  "3cb6de300c377dc3": "Użyj tej wersji",
+  "a82ce36b9adb7af7": "Nie jest zapisana nigdzie indziej.",
+  "0998a6216ab962ca": "Nic nie wysłano. Ten szkic wysłano lub zmieniono w innej karcie.",
+  "72b63774901e30bf": "Ten szkic nie jest zapisany, bo pamięć przeglądarki jest pełna lub zablokowana. Nie zamykaj tej strony.",
+  "b92250a512ed4ca2": "Zrób w kompozytorze miejsce na załączniki tej wiadomości i spróbuj ponownie.",
+  "fae87e8256f924cf": "Nie udało się przywrócić wiadomości.",
+  "c11035021012e4fb": "Nic nie zostało przewinięte: ta przeglądarka nie ma miejsca na kopię wiadomości. Zwolnij miejsce na dysku i spróbuj ponownie albo skopiuj tekst wiadomości i wyślij go jako nową wiadomość.",
+  "9e4eca81bc9e8a11": "Nic nie zostało przewinięte: ta przeglądarka nie pozwala T3 Code zachować kopii wiadomości. Zezwól na zapisywanie danych witryny lub wyjdź z trybu prywatnego, a potem spróbuj ponownie.",
+  "17f4a4f5f196691a": "Nic nie zostało przewinięte: nie udało się zapisać kopii wiadomości. Przeładuj tę stronę i spróbuj ponownie.",
   "a715ce72da3d53da": "Poczekaj, aż załączniki zakończą przygotowanie, zanim przewiniesz czat.",
-  "980cff31e6185c9d": "Zrób miejsce w kompozytorze na załączniki tej wiadomości przed przewinięciem czatu.",
   "102105bfd68eab6e": "Część repozytoriów nie została przewinięta",
   "e93f78005207c7b9": [
     [
@@ -12318,6 +12455,7 @@
   "7ffdc90d566b326e": "Twoja wiadomość zmieniła się, więc nie została wysłana.",
   "58d838478a049933": "Zatwierdzenie jest już obsadzone odpowiedzią, więc Twoja wiadomość nie została wysłana.",
   "1d68310f4882ee9a": "Pojawiło się inne zatwierdzenie, więc Twoja wiadomość nie została wysłana.",
+  "1529529c40ee0010": "Rozszerzenie edytora nie mogło zweryfikować tej wiadomości.",
   "553b48357ec73911": [
     [
       "count",
@@ -12550,6 +12688,7 @@
   "8165e9cbb12d15bc": "Otwórz",
   "2fc7da2ccaeffac9": "Wiadomość mogła nie zostać wysłana",
   "28846ef77c2a6f87": "Wiadomość nie została wysłana",
+  "46c80aa534167fcc": "Twoja nowa wersja robocza została zachowana. Jeśli wiadomość nie dotarła, pojawi się nad kompozytorem.",
   "8ffd6203ffaceda4": "Twoja nowa wersja robocza została zachowana. Skopiuj nieudaną wiadomość, aby wysłać ją ponownie.",
   "c069c56a37d2e044": "Twoja nowa wersja robocza została zachowana.",
   "39ca71ea767d048c": "Clipboard API jest niedostępne podczas kopiowania nieudanej wiadomości.",
@@ -12564,6 +12703,7 @@
   "3a642798c6a63f6d": "Odłożone wzmianki o wątkach należą do innego środowiska",
   "766a05f89d701f65": "Przywróć ten prompt w środowisku, które może odczytać te wątki.",
   "0fd73b26bb7d56d5": "Przywróć ten prompt, gdy jego obrazy zostaną zapisane.",
+  "788756f423b93677": "Przywróć ten prompt w pustym polu wiadomości w pierwotnym wątku.",
   "ba7c2c6a906261d5": "Przywrócony prompt może ponownie pojawić się w schowku",
   "8cab6f88570418eb": "Pamięć przeglądarki odrzuciła aktualizację, więc ten wpis może nadal tam być po odświeżeniu.",
   "441e8d3f2548ab3f": [
@@ -12628,6 +12768,7 @@
   "c9cebcbb002b8170": "Zachowaj załączniki na tym komputerze",
   "57c5c4fe882f1167": "Usuń załączniki przed wyborem automatycznego routingu, a potem załącz je na wybranym komputerze.",
   "f7f2709e6c390635": "Nie udało się przełączyć komputera",
+  "7b60841e40805f3f": "Niewysłany szkic zawiera kontekst wtyczki, którego nie można przenieść. Usuń ten kontekst, a potem spróbuj ponownie.",
   "1d682d16a7fd7437": "Ten projekt nie jest już dostępny.",
   "36a3e7febd54104c": "Sprawdzanie komputerów…",
   "74030afb758bbdd2": "Automatyczne balansowanie niedostępne",
@@ -12749,9 +12890,18 @@
   "6f1c7414253a4eeb": "Cofanie dokończenia...",
   "728c07da35340d07": "Cofnij dokończenie",
   "a94e98bb5f6ae323": "Wybudzono z uśpienia",
+  "3f0fc638c524afa1": "Nie udało się przywrócić zasad tego wątku",
+  "9100a11cdb76a1c1": "Zmiana zasad została odrzucona.",
+  "3565e4a3e2bc919e": "Zasady tego wątku są niedostępne",
+  "955f4d2c69285351": "Resetowanie zasad oczekuje na potwierdzenie",
+  "cd11b36d7f1d24b5": "Przywróć zasady czatu",
+  "912dbcd44925f489": "Ponów resetowanie zasad",
+  "746f7a1706f8c734": "Nie można wysyłać wiadomości, dopóki ten wątek nie użyje zasad, które można wczytać. Przywróć wbudowane zasady czatu, aby kontynuować.",
+  "0feb30f00383c6ee": "Po zresetowaniu wiadomości oczekujących na zatwierdzenie nie będzie można już zatwierdzić, ale możesz przywrócić je do kompozytora.",
   "cbf009f1ebed77fd": "Ten dostawca nie obsługuje przywracania historii rozmowy. Zamiast tego rozpocznij nowy wątek.",
   "9f12d507f01db6a8": ["Połącz ponownie ", ["environment"], " przed przywracaniem checkpointów."],
   "994ab7ae7bbd56f2": "Przerwij bieżącą turę przed przywracaniem checkpointów.",
+  "98b792ba4d99636d": "Zakończ edytowanie wiadomości w kolejce i spróbuj ponownie.",
   "6742616f8bdf1698": ["Fork: ", ["title"]],
   "fdf333d770d205eb": "Nie udało się sforkować tej odpowiedzi.",
   "9c6f5ea8d239c0b5": "Fork został utworzony, ale jego dane wątku nie dotarły do tego klienta. Połącz się ponownie i spróbuj otworzyć go z paska bocznego.",
@@ -16924,6 +17074,7 @@
   ],
   "3f7cc599f76d9a2b": "Sprawdzanie dostępu do plików…",
   "1dba319be363366f": "Brak wyników.",
+  "795f6b613f378165": "Usuń",
   "c1e21a2592faaa88": "Pisz, aby przeszukać cały projekt.",
   "87cdf1594c1d940e": "Szukanie…",
   "131f2af2717d2232": "Nieprawidłowe wyrażenie regularne",
@@ -17146,6 +17297,21 @@
   "e62cedcbcdbafc75": "Klucz zarządzania",
   "f1b3d0634ec035cb": "Etykieta (opcjonalnie)",
   "b35256ca61016104": "Dodaj źródło",
+  "d1d8407452f518e1": "Wklej adres źródła. Wtyczki dostawców są ustawione poza T3 Code, więc nie można zainstalować ich z adresu.",
+  "49ceb4a91258d657": [
+    "Wklej adres źródła, aby wyświetlić jego wtyczki na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", albo adres ",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "provider.json"
+    },
+    ", aby zainstalować jedną wtyczkę."
+  ],
   "52814dd6f7d0a15c": "Dodaj hub",
   "27b770d3402abfa2": "Zaawansowane",
   "2f0c483a5aea8b35": "Grafika",
@@ -17198,6 +17364,8 @@
   "ac6cda4a07280973": "Nie udało się przywrócić wątku z archiwum",
   "d63271c7d563fbea": "Usuń",
   "a71dbfe78544267d": ["Usuń ", ["title"]],
+  "2766cab8f796020b": "Wiadomości z przewijania",
+  "15ecda4fe7103047": "Pozostają w tej przeglądarce, dopóki nie przywrócisz ich w ich wątku lub nie odrzucisz.",
   "e2bc2d1444889418": "Akcja na zarchiwizowanym wątku nie powiodła się",
   "b248f0d328e78d43": "Wczytywanie zarchiwizowanych wątków",
   "27c561953cf60eb0": "Nie udało się wczytać zarchiwizowanych wątków",
@@ -18274,6 +18442,32 @@
   "093313bf5d058a1a": ["Zalogowano jako ", ["account"], " z EXPO_TOKEN na serwerze."],
   "3c13e8661fe5ee4c": ["Zalogowano jako ", ["account"], " z loginem eas serwera."],
   "5f6aaaac8ca19fe2": "Podaj poprawną referencję sekretu.",
+  "0bad5203c9c01952": ["Nie udało się odczytać ustawień na: ", ["machine"]],
+  "4b2d18a03a38f7fd": [["machine"], " używa ustawień domyślnych"],
+  "6f0730c4161a1a4f": [
+    "T3 Code nie może odczytać pliku ",
+    ["file"],
+    ". Na ",
+    ["machine"],
+    " sprawdź, czy plik da się otworzyć. Do tego czasu nie możesz zapisywać ustawień. T3 Code nie zmienił pliku."
+  ],
+  "a18348be4ab2c6de": [
+    "Plik ",
+    ["file"],
+    " został odrzucony, ponieważ nie jest prawidłowym obiektem JSON. Popraw plik na ",
+    ["machine"],
+    ". Do tego czasu nie możesz zapisywać ustawień. T3 Code nie zmienił pliku."
+  ],
+  "494a6e7240dd6602": [
+    "Plik ",
+    ["file"],
+    " został odrzucony, ponieważ ",
+    ["setting"],
+    " ma nieprawidłową wartość. Popraw to ustawienie na ",
+    ["machine"],
+    ". Do tego czasu nie możesz zapisywać ustawień. T3 Code nie zmienił pliku."
+  ],
+  "a8e62e8f4041ba11": "Strona się zmieniła lub minął czas, więc nic nie wypełniono. Agent może poprosić ponownie.",
   "3b5d8e9f36218fc6": "Minuty bezczynności muszą być mniejsze niż minuty sesji.",
   "3ef6796d2484c64f": "Nadaj hostowi etykietę i limity w pokazanych zakresach.",
   "8b85290a208e569e": "Dodaj host Expo",
@@ -18653,6 +18847,16 @@
     ]
   ],
   "fef2638aa5e797f4": "Pokaż pełny błąd",
+  "8d86bf7e3a5a6ff7": ["Wczytaj ponownie, aby używać ", ["plugin"]],
+  "5a169f3764261c22": ["Spróbuj ponownie: ", ["plugin"]],
+  "c69383bdc09b36ab": "Nie udało się uruchomić wtyczki.",
+  "73c2ae7a56f0cb77": "Rozszerzenia funkcji",
+  "a4969565290fdef2": "Wtyczka nadal się uruchamia. Będzie tu dostępna, gdy będzie gotowa.",
+  "78945b092c503d2d": "Oczekiwanie na inną wtyczkę, od której zależy.",
+  "8629b6a1f81cbaa5": "Nie uruchomiono. Uruchom ponownie T3 Code, aby spróbować jeszcze raz.",
+  "35f731166a75fa9f": "Wtyczka zmieniła się podczas uruchamiania. Uruchom ponownie T3 Code, aby zastosować zmianę.",
+  "02219ce936e20269": "Gotowe. Odśwież, aby użyć tutaj.",
+  "cc0e82d6578ff61e": "Odinstaluj",
   "66900542779613c5": ["Czcionka \"", ["font"], "\" nie jest o stałej szerokości"],
   "dda62607690bac8e": "Kod i terminal wymagają czcionki o stałej szerokości, dlatego bieżąca czcionka została zachowana.",
   "6a328224de0502b9": "domyślna",
@@ -18911,6 +19115,9 @@
   "86f7e91122095bfc": "Usuń",
   "89da12a8eaf7b246": ["Edytuj klauzulę when dla ", ["command"]],
   "23cc5aaa9124554a": "Polecenie",
+  "15f6dec3100b624a": "Punkt kontrolny",
+  "65bf4ba5070823ea": "Obserwuj",
+  "b29bc47817b5012c": "Fragment",
   "a0fc44bac27fef26": "Szukaj",
   "81675c35f60dde97": "Skrót klawiszowy dla nowego skrótu klawiszowego",
   "4db91e06263028d3": "Edytuj klauzulę when dla nowego skrótu klawiszowego",
@@ -19283,6 +19490,15 @@
   "dfabc4c20ab78d41": "Żadna licencja nie pasuje do tego wyszukiwania.",
   "a6f0345697704afa": "Wczytywanie uwag open source…",
   "b52370a0dcac31a2": "Podgląd animacji panelu powtórek",
+  "058d0992a755c7d4": "Nie udało się zaktualizować dostępu Peekaboo.",
+  "9deae3f5c9da2159": "Użycie modeli przez wtyczki",
+  "9c2d7fd66238aff3": "Wtyczki samodzielnie wywołują modele tylko wtedy, gdy włączysz je tutaj. Uruchomienia agentów, które rozpoczynają w wątkach, nie są wstrzymywane, ograniczane ani liczone.",
+  "be39c667fb67ae87": "Zatrzymuje własne wywołania modeli przez wszystkie wtyczki. Tytuły wątków, opisy commitów i pozostałe generowanie tekstu w T3 Code działają dalej.",
+  "c1f16e44f347c24e": "Wstrzymaj użycie modeli przez wtyczki",
+  "4411c67d2ffae499": "Pozwala tej wtyczce wywoływać model do dziennego limitu wywołań.",
+  "36ceb92404e279e4": ["Przywróć domyślny dzienny limit wywołań dla ", ["pluginId"]],
+  "5f3a028a6315cbf3": ["Dzienny limit wywołań dla ", ["pluginId"]],
+  "7048f1a7783fc47f": ["Pozwól ", ["pluginId"], " wywoływać model"],
   "1ecf552066a9867c": ["Wyślij ", ["signal"]],
   "7048eb1a797cac72": [
     "Wyślij ",
@@ -19309,6 +19525,44 @@
   "84f1752d64c3152e": "Dodaj akcje zadeklarowane przez ten checkout bez ich wcześniejszej edycji.",
   "7802c1a28d81ded4": "Ten dostawca nie jest dostępny w tym środowisku.",
   "ac497701853768ee": [["provider"], " jest wyłączony."],
+  "b4a331b48a30ea1f": ["Dostawca ", ["provider"], " nie jest zainstalowany."],
+  "909773af42d36774": ["Dostawca ", ["provider"], " jest wylogowany."],
+  "c0de1e8823e810d8": ["Dostawca ", ["provider"], " teraz nie działa."],
+  "2c2b70298334477c": ["Dostawca ", ["provider"], " nie oferuje już tego modelu."],
+  "5ce70a944917e3f7": ["Model ", ["model"], " nie ma już zapisanych opcji. Wybierz go ponownie."],
+  "b82358de73e03a0b": ["Żaden z Twoich dostawców nie oferuje modelu ", ["model"], "."],
+  "adb6f76f60e2222b": ["Lista „Nigdy nie używaj” wyklucza ", ["model"], "."],
+  "d9824909f419d016": "Nie masz modelu innego producenta na to miejsce.",
+  "b09e02b65f53402e": ["Żaden dostępny teraz dostawca nie uruchamia modelu ", ["model"], "."],
+  "654f826b234b9d93": [
+    "T3 Code używa zamiast tego modelu ",
+    ["model"],
+    " u dostawcy ",
+    ["provider"],
+    "."
+  ],
+  "ee89f4411c8b0708": "T3 Code używa zamiast tego modelu wątku.",
+  "6f7e8841212617c7": "Domyślny",
+  "8b15127c4caffcca": "Nigdy nie używaj",
+  "bed4f71bc164f1e0": "T3 Code egzekwuje tę listę: nigdy nie wybiera dla roli pasującego modelu, nawet wskazanego powyżej. Role używające modelu wątku nadal podążają za wątkiem. Wpisz jedną pozycję w wierszu. Pozycja pasuje do części nazwy modelu, jego identyfikatora lub identyfikatora dostawcy.",
+  "0a04baac091c9a19": "Nie pasuje teraz do żadnego z Twoich modeli.",
+  "5d34cf5518b91ca7": ["Teraz wyklucza: ", ["models"], " i jeszcze ", ["count"]],
+  "9599388b09f55398": ["Teraz wyklucza: ", ["models"]],
+  "45dd30973a82902f": "Twoje reguły",
+  "671bb5f58b69a386": "Wskazówki dla agentów, gdy proponują modele dla tej wtyczki. T3 Code ich nie egzekwuje. Aby wykluczyć model, użyj listy „Nigdy nie używaj”.",
+  "ca9c23f243363b3d": "Na przykład: recenzje u dwóch różnych producentów, a do małych zadań tańsze modele.",
+  "a13500458d570eeb": [
+    "Wybierz, na czym działają agenci tej wtyczki. Zmiany dotyczą nowych zadań w środowisku ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Role z jednym modelem na zadanie używają pierwszego działającego, chyba że agent wybierze inny. „Automatycznie” dopasowuje się do modeli, które masz: najpierw model wątku, potem modele oznaczone gwiazdką i domyślny model każdego dostawcy, na każdym miejscu inny producent."
+  ],
+  "e9294e4896f408fd": "Rozumowanie dla wszystkich",
+  "915466e02155535d": "Każdy model otrzyma ten poziom lub najbliższy, jaki ma.",
+  "b689f967ef6699ef": "Użyj modelu wątku",
+  "8bfb7356123e45c4": "Wybierz automatycznie",
   "200ff55eaf23c2f1": [["provider"], " jest niedostępny."],
   "97c143e17621f8a1": "Nie zapisano domyślnego modelu",
   "c64ab020a8d1c210": "Model",
@@ -19325,6 +19579,10 @@
   "7e8a1d4610743a59": "Resetuj domyślny workspace do wartości domyślnej",
   "8a0d63098b57730b": "Domyślny workspace",
   "8c7ad7f810c97e18": "Niedostępny",
+  "bd08a6cf3676f163": "Domyślny typ wątku",
+  "a2c436fb863b9cf4": "Rodzaj wątku agenta, od którego zaczynają się nowe wątki w tym projekcie.",
+  "90648d1003b427dc": "Rodzaj wątku agenta, od którego zaczynają się nowe wątki. Projekty mogą go zastąpić.",
+  "046e8433f80fe0e9": "Zresetuj domyślny typ wątku",
   "8ee7d7ae0ae8d019": "Używany dla nowych wątków, gdy dostawca domyślnego modelu wykorzystał limit.",
   "63e5ae80405f2664": "Resetuj model zapasowy do wartości domyślnej",
   "c190142bc3ddfe92": "Model zapasowy",
@@ -19435,8 +19693,8 @@
   "49acdb7e15af8e7b": "Niebezpieczeństwo",
   "a7e28cc09bb85621": "Usuń checkout",
   "728196a992e71c49": "Usuń ten projekt wszędzie",
-  "d58cd2a76b084587": "Usuwa wpisy checkoutu wybranego komputera wraz z ich wątkami. Inne komputery i pliki na dysku pozostają nienaruszone.",
-  "d99a4e78be52f928": [
+  "8e3202fe7fcf0f16": "Usuwa wpisy checkoutu wybranego komputera wraz z ich wątkami i zapisanymi danymi wtyczek. Inne komputery i pliki na dysku pozostają nienaruszone.",
+  "3d2a662cee63d649": [
     [
       "count",
       "plural",
@@ -19444,12 +19702,12 @@
         "other": [
           "Usuwa wszystkie wpisy checkoutu (",
           ["count"],
-          ") i ich wątki na każdym komputerze. Pliki na dysku pozostają nienaruszone."
+          "), ich wątki i zapisane dane wtyczek na każdym komputerze. Pliki na dysku pozostają nienaruszone."
         ]
       }
     ]
   ],
-  "d179fae673996bf1": "Usuwa wpis projektu i jego wątki. Pliki na dysku pozostają nienaruszone.",
+  "e02c97ba72a92cc5": "Usuwa wpis projektu, jego wątki i zapisane dane wtyczek. Pliki na dysku pozostają nienaruszone.",
   "c10045b02d70533f": "Usuń wszystkie wpisy",
   "49336f518559291d": "Użyj globalnej wartości domyślnej",
   "fc1af5f5b59bca35": "Ten checkout nie jest już dostępny w wybranym projekcie i środowisku.",
@@ -19474,9 +19732,52 @@
     " własnymi poleceniami. Działają one na maszynie tego środowiska z Twoimi uprawnieniami i wyłącznie po zatwierdzeniu tutaj: polecenie, którego tekst się zmieni, wymaga ponownego zatwierdzenia."
   ],
   "8e73b883d41d4102": "Wył.",
+  "f5a54f21f4947d73": "To połączenie ma uprawnienie „Zmienianie ustawień środowiska” (settings:write). Pełny dostęp wymaga też uprawnienia „Sterowanie natywnymi podglądami” (native:input). Uprawnienia systemu macOS są niezależne.",
+  "1a9d3c6271ed7d83": "Obserwowanie okien i klikanie w nich.",
+  "f6b65f2108be5341": "Przechwytywanie okien bez klikania.",
+  "a4f847d60080d0a0": "Wyłącz dostęp Peekaboo",
+  "b0544cdc136fcdbd": [
+    "Pełny dostęp pozwala agentom wyświetlać aplikacje i okna na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", przechwytywać wybrane okno i klikać w nim."
+  ],
+  "bdf69edbe1e8cdba": "Obejmuje wszystkie wątki na tym Macu dla Twojego użytkownika macOS i obowiązuje, dopóki go tu nie zmienisz. T3 Code nie zapyta ponownie.",
+  "6f19d3d943104ae8": "Tryby uprawnień wątków, zasady hosta i ustawienia prywatności macOS nadal obowiązują. Połączone środowiska i inne Maki nie otrzymują dostępu.",
+  "a7d8ea32c31db2c5": [
+    "Włącz pełny dostęp dla ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "076351dc26d6c490": "Uprawnienia macOS",
+  "08091c72a1347fbb": "Uruchom ponownie T3 Code, aby używać wtyczki Peekaboo.",
+  "f3b66568cfa10452": "Włącz wtyczkę Peekaboo i uruchom ponownie T3 Code, aby znów jej używać.",
+  "8fbb874d4f87fe83": "Zainstaluj i włącz wtyczkę Peekaboo, a potem uruchom ponownie T3 Code.",
+  "51e008de20e6f9d0": "Nie udało się wczytać wtyczki Peekaboo. Sprawdź jej instalację i uruchom ponownie T3 Code.",
+  "4f0b69908bd4d2a5": "Sprawdź ponownie",
+  "02241e8f7740186a": "Ograniczenie działa, ale nie udało się go zapisać. Spróbuj ponownie przed ponownym uruchomieniem T3 Code.",
+  "17b0142941b6fd5d": "Ponów zapis",
+  "e7746e184245437f": "Peekaboo ma potrzebne uprawnienia macOS.",
+  "a2a0d72a207764af": [
+    "Na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " otwórz Ustawienia systemowe, a potem Prywatność i ochrona, i zezwól Peekaboo w:"
+  ],
+  "2caf7660d5f07f77": "Nagrywanie ekranu (od macOS 15 „Nagrywanie ekranu i dźwięku systemowego”)",
+  "7a3c102c0ec3286e": "Dostępność (od macOS 27 „Sterowanie urządzeniem i dostęp do danych”)",
+  "b69e7e4c5f38394b": "T3 Code nigdy nie zmienia tych ustawień. Sprawdź ponownie po ich zezwoleniu.",
   "f6a91589456cca50": "Zatwierdzone",
   "c92657bb7f2293ff": "Wymaga zatwierdzenia",
   "f1e5c1be1ac92361": "Zatwierdź",
+  "019204a2a1755b85": "Przywróć do kompozytora",
+  "181ad850740b3516": "Odrzucić tę wiadomość?",
   "fcb5f3c4d4753326": "To połączenie nie może zatwierdzać poleceń. Użyj klienta, który może korzystać z terminala.",
   "8e312c92e9aaa529": "Wybierz projekt, aby zarządzać jego nazwą, ikoną, checkoutami i akcjami.",
   "1fc8349c3ff7e61a": "Twoje projekty",
@@ -19581,6 +19882,7 @@
   "965f8441ae89f0ab": ["Skopiowano polecenie aktualizacji ", ["provider"]],
   "f8629709823c09c4": "Uruchom je w terminalu, gdy będziesz gotowy do aktualizacji.",
   "1dab73615bc88ab3": ["Nie udało się skopiować polecenia aktualizacji ", ["provider"]],
+  "939fb3a63e144fe3": "Bezpośrednio",
   "d756b352c0ab8b98": "Niekompatybilny",
   "cefb1c0307768675": "Nieobsługiwany",
   "bd07ccc79ad985fc": "Ograniczona obsługa",
@@ -19600,6 +19902,46 @@
   "35ec87449559ba42": "Konfiguracja",
   "7785b9c923092c58": "Runtime",
   "245c4473a9c5c88f": "Modele",
+  "51cc7d25bfcb6a8b": "Wszystkie role używają ustawień domyślnych wtyczki",
+  "7c78c00671d2d80a": ["Przywróć ustawienia domyślne wtyczki dla roli ", ["role"]],
+  "420a83bb8de13b81": "Przywróć ustawienia domyślne wtyczki",
+  "5978868bb41460ca": "Wszystkie modele razem",
+  "2b39c315359853b2": "Jeden model na zadanie",
+  "b4cefaebe3d1385e": "Domyślne ustawienie wtyczki",
+  "c909ad7a7ec55653": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Użyje jeszcze ", ["count"], " modelu, gdy będziesz mieć model innego producenta."],
+        "few": [
+          "Użyje jeszcze ",
+          ["count"],
+          " modeli, gdy będziesz mieć modele innych producentów."
+        ],
+        "many": [
+          "Użyje jeszcze ",
+          ["count"],
+          " modeli, gdy będziesz mieć modele innych producentów."
+        ],
+        "other": [
+          "Użyje jeszcze ",
+          ["count"],
+          " modelu, gdy będziesz mieć modele innych producentów."
+        ]
+      }
+    ]
+  ],
+  "15eedf08195713f7": ["Automatycznie: ", ["model"]],
+  "9655bf6697e4788a": "Automatycznie",
+  "4d38176457b35b92": "Ten sam model co wątek",
+  "08d884ee90f00b6b": [["role"], ", model ", ["number"]],
+  "e8aebe080c718a7f": ["Wykluczony przez „", ["entry"], "” na liście „Nigdy nie używaj”"],
+  "dfe7f76e062ec1e1": ["Rozumowanie dla: ", ["seat"]],
+  "a79d9276ca8f41fb": ["Zmień: ", ["seat"]],
+  "291685096cf33912": ["Dodaj model do roli ", ["role"]],
+  "120268943c9c97ad": ["Maksymalna liczba modeli w roli: ", ["count"]],
+  "5f65df6c1518960e": "Dostawca tego modelu został usunięty.",
   "e141c49816ed7a1f": "Nadpisane dla tego projektu",
   "efdd729d1ffcfa07": [
     "Uwierzytelniono jako",
@@ -19671,6 +20013,7 @@
   "1f52ac7bf9eba697": "Dodaj model niestandardowy",
   "05766f1d708a32a9": "Przenieś w górę",
   "f3208165e06efd92": "Przenieś w dół",
+  "d5b51fad95208520": "Usuń",
   "b6ad307ba765d6f4": "Edytuj nazwę i opcje",
   "082c6baa31baf1c7": "Usuń model niestandardowy",
   "6dd647ab5f06aad0": "Argumenty uruchamiania",
@@ -20336,23 +20679,28 @@
   "a8fad08ceff4e04f": "Wyłączone zadania pozostają zapisane, ale się nie uruchamiają.",
   "defe064067aaf23a": "Zapisany sekret, wprowadź nową wartość, aby go zastąpić",
   "baae238d32303934": "Nie ustawiono",
-  "7b421fa00833aeca": "Podaj nazwę.",
-  "ee817488b5716bc0": "Podaj konto 1Password.",
+  "404143c662c1ff95": "Ten dostawca sekretów jest niedostępny.",
+  "151ffb2effbfae74": "Wpisz nazwę o długości do 64 znaków.",
   "75302d75e5939d6a": "Dostawca sekretów o tej nazwie już istnieje.",
+  "8fc8d35b92066614": ["Wpisz ", ["field"], "."],
+  "0f5a9c8bfcb0f1d9": ["Użyj maksymalnie ", ["count"], " znaków."],
+  "a51c46df95ade69e": "Sprawdź tę wartość.",
   "96f46fc6fb6f61f4": ["Edytuj ", ["label"]],
-  "a6163bffd6001d73": "Dodaj dostawcę 1Password",
+  "7a7f558757613071": "Dodaj dostawcę sekretów",
+  "f08a2066601d507f": "Typ dostawcy sekretów",
+  "30bc625b0f991ee2": [["label"], " (niedostępny)"],
   "bb3d45845cb2f870": "Osobiste",
   "bfea440b9c1f4c9d": "Zapisz zmiany",
-  "8fce5b783b71ed3f": [
-    "Zmienne dostawcy w ",
+  "3849de4ae23475eb": [
+    "Sekrety odczytuje wybrany dostawca na ",
     {
       "i": 1,
       "v": "v"
     },
-    " mogą odczytywać z niej wartości po nazwie. Wartości są odczytywane za pomocą CLI op na tym serwerze przy uruchamianiu dostawcy."
+    ". Zapisane ustawienia przechowują odwołanie do wartości."
   ],
+  "9c3cadd160139f46": "Nie zapisano dostawcy. Sprawdź ustawienia i spróbuj ponownie.",
   "daf8daec701f0863": "Konto",
-  "c3d6c8494c7d4b8f": "Skrót konta, adres logowania bez https:// lub identyfikator pokazywany przez op account list.",
   "455cb08bf8dff9c6": "Wartość",
   "d80eb0fbe8db13df": ["Źródło ", ["label"]],
   "d9f3b43b0caae8f3": "Nie udało się połączyć z serwerem",
@@ -20364,11 +20712,15 @@
   "da2f9537da3bbaf5": [["label"], ": rozwiązano"],
   "efb19324bb4104ae": ["Odwołanie ", ["label"]],
   "7b4a7b001b62dc5e": ["Sprawdź ", ["label"]],
+  "a4a2e0534e01bf2c": "Ten dostawca sekretów jest niedostępny. Zapisane odwołanie zostaje zachowane.",
   "5207923ffaa3ba45": ["Głos · ", ["provider"]],
   "f4c41486b4a774b1": "Nie skonfigurowano żadnych dostawców sekretów.",
-  "64f4418aeb64d5dc": "Dodaj konto 1Password, a następnie wybierz je jako źródło zmiennej dostawcy.",
+  "bb644a3fc607b175": "Dodaj dostępnego dostawcę sekretów, a potem wybierz go jako źródło zmiennej dostawcy.",
   "89f807b5e63060fe": "Przełącz widoczność konta",
-  "c65abbd37077ac5b": ["Nieobsługiwany dostawca (", ["kind"], ")"],
+  "43c07ab78793ade7": [
+    ["label"],
+    " jest niedostępny. Zapisana konfiguracja i odwołania zostają zachowane."
+  ],
   "4894cdf29cd39a41": [
     "Zaktualizuj T3 Code na ",
     {
@@ -21153,6 +21505,33 @@
   "031f46152ebac07b": ["Skonfiguruj snapshoty dla ", ["desktop"]],
   "ac7de7ef2de8a7ff": "Skonfiguruj snapshoty",
   "69a369f4b19909de": "Nagrywanie ekranu",
+  "06b4122b0a506c71": "Peekaboo działa tylko w macOS.",
+  "311be5da13f5dbd9": "Zainstaluj interfejs CLI Peekaboo na tym Macu, a następnie sprawdź ponownie.",
+  "756b4d53ffdf261a": "Otwórz Peekaboo.app na tym Macu i uruchom Bridge, a następnie sprawdź ponownie.",
+  "00a62bcb330fe7b9": "Ta wersja Peekaboo nie jest obsługiwana.",
+  "60399bbe1402ad85": "T3 Code nie mógł odczytać uprawnień macOS.",
+  "e21a97854d3690bc": "Dostęp Computer Use",
+  "a13bd1739af363d6": "Pozwól agentom obserwować okna aplikacji na Macu i klikać w nich w tym środowisku.",
+  "e8148f0170dba7ec": "Poziom dostępu Peekaboo",
+  "98e813cfbd42963c": "Zarządzaj dostępem",
+  "d1c9aa8b6d517e1d": [
+    "Peekaboo na ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "66881324576af3d4": "Agenci używają Peekaboo przez T3 Code na Macu, który uruchamia ich wątki. Dostęp wybierasz raz dla tego Maca i Twojego użytkownika macOS.",
+  "cd3d5bf5ff721ea0": "Peekaboo wymaga, aby to środowisko działało na Macu z zalogowanym użytkownikiem.",
+  "bfa8f0eeacf43196": [
+    "Dostęp na ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5574c20e473ddb5b": "Pełny dostęp",
+  "599e33741a7214f1": "Tylko obserwacja",
   "aa1b8a90a7b8453e": "Przechwytuj okno, z którego korzystasz.",
   "ee651b1d47da38e8": "Uwzględniaj tekst i kontrolki z przechwyconej aplikacji.",
   "29f56c2d422b090a": "Opcjonalne. Uwzględniaj tekst i kontrolki z przechwyconej aplikacji.",
@@ -21955,6 +22334,9 @@
   "e0b808b15d869b20": "Dopasowania wyszukiwania",
   "4afab85ec995a8cb": "Bieżące dopasowanie",
   "5933fca88a9e6e44": "Kontekst",
+  "b00e0afd240600b7": "Obserwujesz",
+  "434e56cd74e98446": "Wstrzymaj",
+  "201d23b39a70d0df": "Wznów",
   "a304b478ac9d5bd6": "Tło paska bocznego",
   "93bcc448d9f131d0": "Kontrolki paska bocznego",
   "5351d8c32e601f49": "Zaznaczenie paska bocznego",
@@ -22183,6 +22565,7 @@
   "101fae6e491fcc9e": "Dołączane do promptu przy nowych i ponownie generowanych tytułach wątków.",
   "c8d5543577ecec87": "Zresetuj instrukcje tytułów wątków do domyślnych",
   "4a1a459e284d0d3e": "Ograniczaj tytuły do kilku słów. Zaczynaj od głównego tematu.",
+  "4721b2266154e6e8": "Wybierz środowisko z dostępem do tych narzędzi.",
   "66029954dc3532cb": "Serwery MCP",
   "1ed037385c0ab77b": "Serwery tego projektu",
   "c05d6d0dace18dc4": "Dostają je tylko agenci pracujący w tym projekcie.",
@@ -22518,11 +22901,26 @@
   "abf30d2b57772b3b": "Niski",
   "bba997742bff6876": "Średni",
   "822b2e379e3b5146": "Wysoki",
+  "c4a6fa6919957ea6": "Bardzo wysoki",
   "e2e8d16bb34d30c9": "Bardzo wysoki",
   "e3b9b812bf577bde": "Szybkość",
   "cbe8fe54536d2f1a": "Standardowy",
   "b708198b57dd1531": "Szybki",
   "a2095e1dd5ceb0a2": "Maks",
+  "ca8d8d82db366b9f": ["Każdy model używa już poziomu ", ["level"], " lub najbliższego, jaki ma"],
+  "0e6f9be695ce209c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Ustawiono rozumowanie na ", ["level"], " w ", ["count"], " roli"],
+        "few": ["Ustawiono rozumowanie na ", ["level"], " w ", ["count"], " rolach"],
+        "many": ["Ustawiono rozumowanie na ", ["level"], " w ", ["count"], " rolach"],
+        "other": ["Ustawiono rozumowanie na ", ["level"], " w ", ["count"], " roli"]
+      }
+    ]
+  ],
+  "92837cff58426190": "Pominięto modele domyślne, których nie możesz teraz używać. Zresetuj rolę, aby je przywrócić.",
   "21c4783f565470ea": "Tryb szybki",
   "6c454ad3dfb0f8f3": "Myślenie",
   "3b240ec4e6df5717": "Wył.",
@@ -22707,6 +23105,7 @@
   "97159b8f9c3349a4": "użycie limit limit zapytań reset odzyskaj kontynuuj",
   "cac7d70a0cd22347": "ukryj zwiń uruchomione monitorowane wątki skrzynka panel boczny półka",
   "743dda5e37bdd614": "beta foldery drzewo projektu klasyczny panel boczny",
+  "05b046fa117c8cdf": "wtyczki tło generowanie wywołania modelu dzienny limit tokeny użycie wydatki wyłącz",
   "43eeee8c6cc810b8": "beta nudny panel boczny foldery wiersze wielolinijkowe gałąź pull request szczegóły",
   "87826b0c9c56666e": "ukryj wywołania narzędzi komendy edycje wyszukiwania dziennik pracy aktywność cichy czat zen tylko ostateczne odpowiedzi",
   "c5fe746ec731243f": "dostępność a11y czytnik ekranu nvda jaws voiceover orca narrator mowa ogłaszaj czytaj na głos wiadomości aktywność kroki",
@@ -22797,12 +23196,14 @@
   "6cd876a197a18762": "Błysk przy przechwytywaniu",
   "5984818f07f6decd": "Animacje przechwytywania",
   "7d8c4fc69eb08bd8": "agenci cli codex claude cursor grok fx kiro opencode antigravity google zaloguj się wyloguj się instalacja subskrypcja instancje uwierzytelnianie klucz api modele konfiguracja ścieżka binarna katalog konfiguracji codex_home shadow home punkt końcowy argumenty zmienne środowiskowe nazwa wyświetlana kolor akcentu własne ulubione ukryte auto compact natywne sesje import wznów",
+  "000e6726bcc5cd18": "Wtyczki dostawców",
   "c7d523a8080278d1": "Dostawcy użycia",
   "5adabd515ad931c3": "użycie źródła CLIProxyAPI CLI proxy hub limit subskrypcja limity zarządzanie klucz dodaj usuń",
   "9064800223f7e641": "Generatory tekstu",
   "4789486105d5b4aa": "model api klucz api openai openrouter anthropic ollama lm studio własny punkt końcowy bazowy url tytuły wątków komunikaty commitów",
   "ba742ef27be1950e": "Interwał sprawdzania stanu",
   "17705d2a5c2f4986": "odśwież dostępność wersje stan uwierzytelniania modele sondy w tle sekundy wyłączone",
+  "f66824287d59f629": "obsługa komputera pełny dostęp obserwacja okna kliknięcie nagrywanie ekranu dostępność",
   "d0a704131bf21945": "narzędzia tools mcp serwer dodaj edytuj usuń zaloguj wyloguj oauth brama konektor token unieważnij",
   "152ac21fae301582": "importuj mcp serwery claude codex grok cursor kiro antigravity konfiguracja",
   "9218dce2812c9f0d": "zezwól wyłącz włącz otwórz steruj podgląd narzędzia sesje nadpisanie projektu",
@@ -23123,6 +23524,74 @@
     ]
   ],
   "5d951bbad16901a1": "Przypięty",
+  "b3b87fb870e58948": "Odepnij",
+  "e48955efaadc2ea2": "Dołącz kontekst",
+  "f32dc32f8149c495": "Dołączono do wersji roboczej",
+  "4ad64d202e4d2c78": "Nie można dołączyć kontekstu",
+  "c4955b010c0c6a0a": "Rozłączono",
+  "337d99a4e8f75213": "Oczekiwanie na aktywność",
+  "9cca3996e0b5a03c": "Ta aktywność nie ma zasobu do wyświetlenia",
+  "64f1e585caedf23d": "Wyświetlanie ostatniej aktywności",
+  "7f770a1d8f0908ed": "Nowa aktywność",
+  "f5d1b3e93192dac7": "Ten panel obszaru roboczego jest niedostępny. Aby otworzyć go ponownie, włącz jego wtyczkę.",
+  "c330893fdf28e9a1": ["Niepowodzenie: ", ["title"]],
+  "163a08d07bb2ce3e": "Ta strona rozszerzenia jest niedostępna.",
+  "18f3ee61c68adbc2": "Wybierz jedno środowisko lub projekt, aby zmienić te ustawienia.",
+  "c126bfbec487e70b": "Wczytywanie pliku…",
+  "c93152b30d9da0fb": "Plik niedostępny",
+  "840e639026bd9f5e": ["Migawka pliku obszaru roboczego: ", ["path"]],
+  "0452027d25cecd99": "Wynik polecenia",
+  "591ff0285c14a092": ["Zarejestrowana zmiana: ", ["path"]],
+  "7f2fae2d8aa75f98": ["Klatka z przeglądarki: ", ["url"]],
+  "9d5d0ef98d611f18": ["Klatka z urządzenia: ", ["name"]],
+  "398f2c2e13bcf6e8": "Dostępna jest tylko część tej zawartości.",
+  "8e122794025ddcea": "Nie udało się odświeżyć pliku. Wyświetlana jest ostatnia wczytana migawka.",
+  "6e978f9ce3bc7ce7": "Wczytywanie aktywności…",
+  "2d56f7d518ace675": "Ta zarejestrowana zmiana jest niedostępna.",
+  "2683e735f6023dcd": "Wynik polecenia niedostępny",
+  "de0de6f19c278cf6": "Otwórz tę przeglądarkę, aby zobaczyć bieżącą sesję lub nią sterować.",
+  "e8af243a3cf92b4c": "Ta sesja przeglądarki nie jest już dostępna.",
+  "9fd4fd359f0447a4": "Wczytywanie ekranu…",
+  "0a0ea1d3191dfff2": "Ten ekran jest niedostępny. Otwórz istniejącą sesję, aby kontynuować.",
+  "49d508257c0aabfb": "Przygotowywanie klatki…",
+  "2e3c9167b881e784": "Klatkę można wyświetlić, ale nie udało się jej dołączyć.",
+  "ae917dcfc0bd36bc": "Zatrzymana klatka",
+  "e8941fad8715a9d1": "Aktualizacje ekranu są wstrzymane, gdy ten widok jest ukryty.",
+  "9f7625e9ffb2bd4a": "Ekran został odłączony. Wyświetlana jest ostatnia dostępna klatka.",
+  "0b16a31d1466ad63": "Ekran na żywo",
+  "9f07377621e032c4": "Ta sesja urządzenia nie jest już dostępna.",
+  "6ae44402e4baaf4d": "Otwórz ten pull request, aby zobaczyć jego recenzję.",
+  "d3798baa30b563c5": "Otwórz ten link, aby obejrzeć stronę.",
+  "673cff6d6cc41353": "Źródłowy obszar roboczy jest niedostępny.",
+  "e05c2070dbb054c2": "Otwórz rozmowę agenta, aby zobaczyć jego pracę.",
+  "484db23ee133ff4e": "Brak obsługiwanego widoku zasobu dla tej aktywności.",
+  "5f872cd2e1cd61fa": "Ten zasób znajduje się poza aktywnym obszarem roboczym.",
+  "83079e8e35f81bb8": "Połączenie z tym obszarem roboczym zostało przerwane.",
+  "65a048caa6108aa4": "Rozszerzenia przeglądarki",
+  "5199bc8a488fdb07": "Ukryj panele rozszerzeń",
+  "8775ad5c9c02aa75": "Pokaż panele rozszerzeń",
+  "81498197e5bcc520": "Panele rozszerzeń przeglądarki",
+  "13bf9789a6242ea3": "Wysłano",
+  "5cd5fa10c3d3d8a0": "Działanie przeglądarki nie powiodło się",
+  "7d2e83cf6a262081": "Nie udało się przejąć kontroli nad tą stroną",
+  "606a8bd515f26288": "Nie masz uprawnień do sterowania tym podglądem",
+  "55da23b7e98fe30c": "Rozszerzenie przeglądarki zablokowało ten adres",
+  "c5efc735d7b2cb13": "Tego adresu nie można otworzyć",
+  "9a314783c8663efd": "Podgląd się zmienił. Spróbuj ponownie",
+  "e6fc03b77af2e41f": "Działanie przeglądarki niedostępne",
+  "1e0fe338f70056cc": "Sesja zakończona",
+  "8ee720af9d54a762": "Podgląd niedostępny",
+  "cc03a401c62a30d2": "Wyświetlanie wstrzymane",
+  "38aed8e11b52c517": "Brak dostępu do podglądu",
+  "77a2cf7dae18e600": "Nie można przechwycić podglądu",
+  "8e24e6c7d9263a57": "Podgląd rozłączony",
+  "be1756310e5d94c4": "Rozłączono: ostatni znany obraz",
+  "15a6159cfaa28817": "Nie można wyświetlić podglądu",
+  "a2f37a9a5a32ee82": "Bieżący obraz",
+  "27d221f9cc8ca0d5": "Podgląd wtyczki",
+  "a375dcd0b23c850d": "Podgląd",
+  "a5d3e1e1888e1fc4": "Wznów wyświetlanie",
+  "523142d8b9fdb449": "Wstrzymaj wyświetlanie",
   "c44f94c59e5d5430": [
     [
       "count",
@@ -24270,6 +24739,10 @@
   "44d2da5f43eb82da": "Powrót do listy uruchomień",
   "653d4c0672c71cf7": "Anuluj uruchomienie",
   "d7d74ac6a9f96f6a": "Zatrzymaj",
+  "0325345a208bc875": "Aktywna",
+  "ca3f3e4437b1c0cb": "Sesje podglądu",
+  "c9d43345aaf6bf75": "W tym wątku nie ma sesji podglądu.",
+  "00513a3b28638818": "Wyświetl",
   "3ef72248aecef948": ["trwało ", ["duration"]],
   "4de86ef104523c56": [["duration"], " do tej pory"],
   "21e5f768537773a1": "Czego dotknęło uruchomienie",
@@ -24815,6 +25288,11 @@
   "3156457de567e2e3": "Szybkość czytania na głos",
   "88e63f144acff25e": "Zatrzymaj czytanie",
   "912fdb97fe4427d7": "Anuluj generowanie mowy",
+  "99b751d04ba8a7a8": "Nie udało się odrzucić wiadomości. Spróbuj ponownie.",
+  "7a05b8a49d77be87": "To może być jedyna kopia, a przewijanie może się jeszcze zakończyć.",
+  "32aba0488bdea164": "Wiadomość z przewijania",
+  "50a885c8bf11a137": "Ta wiadomość nie wróciła do kompozytora. Przewijanie może się jeszcze zakończyć, więc ta kopia pozostanie, dopóki jej nie przywrócisz lub nie odrzucisz.",
+  "ae0e864ae660cfc2": "Przywróć do kompozytora",
   "09b131a81b2a523b": "Nie udało się rozpocząć logowania przez OpenRouter. Spróbuj ponownie.",
   "02157f2744ed96c4": "OpenRouter nie zaakceptował tego logowania. Zaloguj się ponownie.",
   "293d38ac52586556": "Nie udało się połączyć z OpenRouter. Spróbuj ponownie.",
@@ -25453,39 +25931,36 @@
   "7c82dba452a1d6f1": "Instruction following",
   "bc4190bde6b39405": "Verification",
   "0cd2327b7cf6998a": "Not established",
-  "521c92ef83482a52": "A newer index is being built.",
-  "ab6cc6a1c83887e5": "The last refresh failed, so this index is still answering.",
-  "c13dad6885476eb9": "Indexing",
-  "9f1fab830b8eb777": "Building the first index for this checkout.",
-  "3d5cb9b068122034": "Index failed",
-  "1252cd03e0cf0689": "Building the first index for this checkout failed. The next code query tries again.",
-  "406d82a67b42005b": "This server does not report index freshness.",
-  "89c76f4859fe07a7": ["Index generation ", ["generation"], " matches the checkout."],
+  "c13dad6885476eb9": "Indeksowanie",
+  "406d82a67b42005b": "Ten serwer nie zgłasza aktualności indeksu.",
+  "89c76f4859fe07a7": ["Generacja indeksu ", ["generation"], " odpowiada kopii roboczej."],
   "badcd39a1362e33d": [
-    "Index generation ",
+    "Generacja indeksu ",
     ["generation"],
-    " matches the checkout at ",
+    " odpowiada kopii roboczej w ",
     ["commit"],
     "."
   ],
-  "19f5400af7eb10ec": "Partial",
-  "e0a0874f6d657a14": "Some files are not indexed or references are unresolved. Results may be missing.",
-  "71ff7d1b68d17886": ["Stale @", ["commit"]],
-  "7a3ecdbd47bd6023": "Stale",
-  "7f9c748b8a66b0a0": [
+  "19f5400af7eb10ec": "Częściowy",
+  "e0a0874f6d657a14": "Niektóre pliki nie są zindeksowane lub odwołania są nierozwiązane. Może brakować wyników.",
+  "71ff7d1b68d17886": ["Nieaktualny @", ["commit"]],
+  "7a3ecdbd47bd6023": "Nieaktualny",
+  "3648ee7291579e08": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " file has changed since indexing."],
-        "other": [["count"], " files have changed since indexing."]
+        "one": [["count"], " plik zmienił się od czasu indeksowania."],
+        "few": [["count"], " pliki zmieniły się od czasu indeksowania."],
+        "many": [["count"], " plików zmieniło się od czasu indeksowania."],
+        "other": [["count"], " pliku zmieniło się od czasu indeksowania."]
       }
     ],
-    " Code queries refresh the index, and so do agent turns while automatic indexing is on."
+    " Następne zapytanie o kod odświeży indeks."
   ],
-  "85af5a165188d20b": "Another code query is indexing this checkout.",
-  "602895fa8be50fe2": "Not indexed",
-  "d23f60ac53510265": "This checkout has not been indexed yet. The first code query indexes it.",
+  "85af5a165188d20b": "Inne zapytanie o kod indeksuje tę kopię roboczą.",
+  "602895fa8be50fe2": "Niezindeksowany",
+  "d23f60ac53510265": "Ta kopia robocza nie została jeszcze zindeksowana. Pierwsze zapytanie o kod ją zindeksuje.",
   "d104c721d225d850": "Optional knowledge recall failed; historical evidence was omitted.",
   "d3669889afb408b6": "Delivery to the provider was not confirmed.",
   "0e275ea7488176f6": "This turn was not sent to the provider.",
@@ -25627,13 +26102,44 @@
   "49f45c07eee0d735": [["kind"], " · ", ["status"], " · trust ", ["trust"]],
   "7cce0e18c3b34eb8": "You:",
   "8a8014097c2994b2": "Agent:",
-  "9f1a4c1885b5a348": "This thread belongs to another project.",
+  "9f1a4c1885b5a348": "Ten wątek należy do innego projektu.",
   "6cca38dfa4635eda": "The code index could not read this workspace.",
   "f1eddd198cc249a6": "A symbol path is outside this checkout.",
-  "d2889ff87c60c046": "Code analysis failed for this workspace.",
-  "496fc9e4772e4714": "Code search is not available on this server.",
-  "73f1387f3b44fd6c": "This connection cannot read project files.",
-  "0d63e08e57084f71": "The code index is not ready for this project.",
+  "d2889ff87c60c046": "Analiza kodu tego workspace’u nie powiodła się.",
+  "496fc9e4772e4714": "Wyszukiwanie kodu jest niedostępne na tym serwerze.",
+  "3e1749a1f67076a5": [
+    "Wyszukiwanie kodu za pomocą ",
+    ["plugin"],
+    " trwało zbyt długo. Zawęź wyszukiwanie."
+  ],
+  "5b0c76b51989d46e": [
+    "Wyszukiwanie kodu za pomocą ",
+    ["plugin"],
+    " zwróciło zbyt wiele wyników na jedną odpowiedź. Zawęź wyszukiwanie."
+  ],
+  "983ddeb944ea0008": [
+    "Wyszukiwanie kodu wymaga wtyczki ",
+    ["plugin"],
+    ". Zainstaluj ją na tym serwerze, włącz dla niej „Wyszukiwanie kodu w wersjach roboczych i wątkach” w Ustawienia → Wtyczki w przeglądarce lub aplikacji desktopowej, a potem uruchom serwer ponownie."
+  ],
+  "c07746aecd121e8b": [
+    "Ten serwer ma wyszukiwać kod za pomocą ",
+    ["plugin"],
+    ", ale ta wtyczka nie działa. Może być wyłączona."
+  ],
+  "c1942b196a7371d2": [
+    "Ten serwer ma wyszukiwać kod za pomocą ",
+    ["plugin"],
+    ", ale ta wtyczka nie obsługuje wyszukiwania kodu."
+  ],
+  "394cfc05f613bb47": [
+    "Wyszukiwanie kodu za pomocą ",
+    ["plugin"],
+    " nie może odczytać tego wątku. Może być zarchiwizowany."
+  ],
+  "6125e4b7ccabf199": ["Wyszukiwanie kodu za pomocą ", ["plugin"], " nie powiodło się."],
+  "73f1387f3b44fd6c": "To połączenie nie może odczytywać plików projektu.",
+  "0d63e08e57084f71": "Indeks kodu tego projektu nie jest jeszcze gotowy.",
   "05553073ce882da5": ["Explore ", ["name"]],
   "d5c8832b2b4728fd": ["Callers and callees · ", ["path"]],
   "bca4e3b83faa3a26": "No matching facts.",
@@ -25907,7 +26413,7 @@
   "ff08b50e5a2e1be6": ["Thread ", ["threadId"], " · Item ", ["itemId"]],
   "44c0f934746c9fe4": "Previous source text",
   "27c8f68aef266b24": "More source text",
-  "f78e333c58e3323b": ["Code index: ", ["label"], ". ", ["detail"]],
+  "f78e333c58e3323b": ["Indeks kodu: ", ["label"], ". ", ["detail"]],
   "513946dad65aace1": "static",
   "ada06a97c7aa5787": [
     [
@@ -26326,33 +26832,11 @@
   "c56c65b1fcdab1d1": "Hide pull requests",
   "b0ff57835d51b91a": "No matching linked items",
   "3fe9728594a7340c": "Clear filters",
-  "d748a857ce4268a1": "Proxy addresses",
-  "71f94410030e8e5a": "No CLI proxy configured",
-  "c085abfd22724d28": "Connect an existing CLI proxy for Claude and manually configured Codex instances.",
-  "5abd033862230d33": "Client key saved",
-  "00cbf1fe689fe524": "No client key saved",
-  "b59f684fe63cfc0f": "Edit CLI proxy",
-  "c3f7f61a529d13ed": "Add CLI proxy",
-  "6748fbfbe2a4bca6": "Enter up to four proxy addresses.",
-  "c08e0212fc0b5934": "Enter HTTP or HTTPS addresses with no path other than /v1.",
-  "f90956f5c76c631b": "Separate addresses with commas, in the order you want to try them.",
-  "42f6759a364d2a27": "The saved key will be cleared when you save.",
-  "c952fe96959c1c5f": "You added an address. Enter the client key again to allow the proxy to use it there, or clear the saved key.",
-  "8552c96f866b6d3c": "Use the proxy's client key, not the management key used by Usage providers.",
-  "86bc48d01092478b": "Remove CLI proxy",
-  "b6a78539e3786ed4": "Remove CLI proxy?",
-  "09e83062ad9f42e5": "This removes the addresses and client key. Instances set to use the CLI proxy won't start until you reconnect it or turn off their switches.",
-  "1690c3468823f157": "Addresses are reached from the machine running T3 Code. Localhost means that machine. Changing the address list starts a fresh provider session on the next turn.",
-  "94d0b46dc05d259f": "Proxy addresses",
-  "b5af3c8614cf7fc8": "Client API key",
-  "e0f012688b7a3eb3": "Clear saved key",
   "f746f8dd911b3d7b": "Codex update available",
   "9b6270295aed9be3": ["Version ", ["version"], " is available."],
   "460f477516fd71e4": "On macOS, check System Settings > Privacy & Security > Local Network and allow T3 Code, then retry. Also check that the host is awake and on the same network.",
   "87e4064c6d79bd4c": "Search Facts, Conversations, and Symbols",
   "2f9b5862cca7b098": "Open Project Memory",
-  "4a852ce125dbf7bd": "Index added projects and worktrees with active agents. Worktree indexes are removed when threads settle. When off, checkouts index only when asked a code question.",
-  "42b750b12f771f91": "Automatic code indexing",
   "1fdf38562bbcf86e": "Pokazuj przewidywaną następną wiadomość w pustym composerze po turze Claude lub Codex. Tab ją wpisuje. Każda to dodatkowe zapisane żądanie w ramach Twojego planu. Wymaga Codex 0.165+. Wątki Claude aktualizują się po restarcie.",
   "350fa079e97eac51": [
     "Clear model evaluations for ",
@@ -26408,10 +26892,6 @@
   "9718b30a59149e58": "Loading evaluations…",
   "849bca00c7bfb000": "Evaluations are off; saved history is still available.",
   "d9180aa3fe41d3c5": "No evaluations yet. Complete a task with evaluations enabled to collect scores.",
-  "c830c4d6db47dc69": "Using CLI proxy",
-  "69021ccb4db8e452": "CLI proxy unavailable",
-  "d2de1ec6c4fa83e1": "Use CLI proxy",
-  "a39e8e587d4bc65d": "Send this instance's model requests through the CLI proxy configured on this machine. There is no fallback to provider sign-in, and the provider terminal is unavailable while this is on. Switching it starts a fresh provider session on the next turn.",
   "0799b0e9d9786780": "Context window indicator",
   "16dc23b38286d7a8": "Legacy",
   "97a92c54385f9d21": "Restore Build/Plan, /plan, /default, and Shift+Tab. Off uses build mode.",
@@ -26487,11 +26967,7 @@
   "c6f7c073fad4a794": "Reset restart from summaries to off",
   "6fa48f8e2a7bbf02": "Restart above tokens",
   "5f1ca6a116a5f77e": "Automatically find and search agent conversations on an environment. Sources stay in place.",
-  "19b202b56bb35328": [
-    "Offer Lauren Tan's pstack workflows as skills in every provider. Run ",
-    ["command"],
-    " once to choose models."
-  ],
+  "4dde87042cfa279d": "Udostępnia przepływy pracy wtyczki pstack jako umiejętności u każdego dostawcy. Zainstaluj pstack i wybierz jego modele w Ustawienia → Wtyczki.",
   "7cd11a39c4f59f53": "Reset pstack to default",
   "a4ebecc4a44a34f7": [
     "T3 sends supported ",
@@ -26524,11 +27000,8 @@
     ]
   ],
   "8aba0399a6a56111": ["Memory curation needs a newer T3 Code server on ", ["labels"], "."],
-  "5e748843b7ef82f7": "CLI proxy",
   "7e4e0b984dd8e00d": "beta tab autocomplete predict next message claude codex ghost text",
   "42f9cb92055615f2": "Restart large threads from summaries",
-  "7de0de50f53f6c39": "CLIProxyAPI connection addresses client API key add edit remove",
-  "5dc058b512122682": "Claude Codex instance runtime external proxy sign-in",
   "bfc709fe24d24e25": "Skills library",
   "8902254d1f02d03b": "commit messages",
   "0c70d5ba08a64584": "pull request descriptions",
@@ -26554,5 +27027,460 @@
   "065cf8a8574e9095": "Hide offline environments",
   "b57c43eff93face6": "This redeems one credit on your account and clears the current rate-limit windows. It cannot be undone.",
   "de4e2650162e7a36": "Signed in on",
-  "2a756276fa9be701": "One login, one quota: these instances share this limit."
+  "2a756276fa9be701": "One login, one quota: these instances share this limit.",
+  "a2c460d09df7da77": "Układ przeglądu",
+  "558a5467eef0a94e": "Instrukcje dla wtyczek, które o nie proszą (opcjonalnie)",
+  "00ea67059da272e6": "Wysłano do witryny, ale mogło nie zostać przyjęte",
+  "c5190c6aab78cb81": "Dodaj źródło wtyczek",
+  "347b75e1c27de3c0": ["Dodać ", ["source"], "?"],
+  "5e1c46705e90a3fb": "Zainstalować tę wtyczkę?",
+  "025d5fcc1a524acf": "Dodaj źródło",
+  "e31fe3b76c386aef": "Zainstaluj wtyczkę",
+  "468548206ba16551": "T3 Code nie sprawdza wtyczek z tego źródła. Dodanie go niczego nie instaluje.",
+  "379bf097bb0966f0": [
+    "T3 Code nie sprawdza tej wtyczki. Działa ona z pełnym dostępem do ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", więc instaluj ją tylko, jeśli ufasz wydawcy."
+  ],
+  "04c9b04e05ce666b": "Adres",
+  "a22b4e25f2822b35": "To źródło nie zawiera jeszcze żadnych wtyczek.",
+  "e65fc53e9e371d24": "Zainstaluj jako pojedynczą wtyczkę",
+  "629e0684e3976090": "Źródła wtyczek",
+  "047f51103f063f76": "rejestr url provider.json dodaj oficjalne źródło",
+  "7fe384fd8f9668a1": "Źródło oferuje teraz inne pliki pod zainstalowaną wersją. Twoja kopia się nie zmieniła.",
+  "4b015f16e602ca4e": "Dodano z adresu. Wydawca może w każdej chwili zmienić tam kod.",
+  "9f02a4e5de8a6620": [
+    "Źródło ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " usunięto lub wyłączono, więc ta wtyczka nie dostaje aktualizacji."
+  ],
+  "1d38bde35353a290": "Tę wtyczkę zainstalowano z plików lokalnych, więc nie dostaje aktualizacji.",
+  "5ea1ad48d316305e": [
+    "T3 Code nie uruchomi jej ani nie udostępni jej istniejących kont, dopóki na to nie zezwolisz. Potem jej kod działa w T3 Code na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " z pełnym dostępem."
+  ],
+  "4dbeac3e33b8dfc8": "Wcześniej ta wtyczka pochodziła z:",
+  "1cd34dbe9f6a26e3": "Lokalna kopia z innymi plikami.",
+  "d85842dbbf668fa3": "Jeśli ta wtyczka ma więcej opcji, pojawią się tu po ponownym uruchomieniu.",
+  "469c326076f5d2f8": "Włącz tę wtyczkę, aby zmienić jej opcje. Zapisane opcje są zachowane.",
+  "a53a20a9cef0b2a7": "Ta wtyczka nie ma opcji.",
+  "4bf10b8a10601b52": "Połącz konto",
+  "f6ce0f90b214fab8": "Otwórz Dostawców",
+  "eb978404dcdd2e14": "Żadne konto nie używa tej wtyczki.",
+  "2df471e6150380a4": "Najpierw uzupełnij opcje powyżej, a potem połącz konto.",
+  "6e5e003ec06a5bdb": "Konta połączysz po ponownym uruchomieniu.",
+  "92b833fd1d6c924e": "Żadne konto nie używa jeszcze tej wtyczki.",
+  "62fe78f40530ddd8": "Otwórz Wtyczki",
+  "693ea2b78c273b2a": "Zainstalowane",
+  "92ef720987bc2a06": "Szukaj wtyczek",
+  "723c67a0a8769dbd": "Więcej działań na wtyczkach",
+  "7478b0aa1e5152c0": "Nie dostaje aktualizacji",
+  "a8a52e8692f662d1": "Dostępne",
+  "6bd702c37c508c45": "Wczytywanie wtyczek",
+  "4d6cbd429ae088e7": ["Zainstaluj ", ["plugin"]],
+  "00046d6747744c6e": ["Usunąć ", ["source"], "?"],
+  "016da9b44d07dce0": ["Używaj ", ["source"]],
+  "bd35feb8c5dd0c8a": [
+    "Zaktualizuj T3 Code na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", aby zarządzać tu wtyczkami."
+  ],
+  "cb7e37cc5c7f83de": "Sprawdź aktualizacje",
+  "bd2be494b5da8bae": "Przywróć poprzednie wtyczki dostawców",
+  "75e83ec1bf2d15a1": "Przywróć poprzednie wtyczki aplikacji",
+  "547f8d12b12244c7": "Brak wtyczek. Zainstaluj jakąś z listy poniżej.",
+  "38323dafff7d21f9": "Nie zainstalowano żadnych wtyczek.",
+  "e770bcae40165ac9": [
+    "Może brakować niektórych wtyczek, ponieważ T3 Code nie odczytał całej zawartości ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a8af63c457eb90df": "Żadne inne wtyczki nie pasują do wyszukiwania.",
+  "24cada65426a0921": "Żadne wtyczki nie pasują do wyszukiwania.",
+  "f1a065bd59e1b9d1": "Twoje źródła nie mają nic więcej do zainstalowania.",
+  "d1e66e25f20838ea": "Włącz źródło poniżej, aby zobaczyć wtyczki do zainstalowania.",
+  "89c9631212713bdf": "Żadne źródło nie jest włączone.",
+  "d8ad38c1c8f74552": [
+    "Skąd ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pobiera wtyczki i aktualizacje."
+  ],
+  "c411d2fa39641c38": "Zainstalowane z niego wtyczki nadal działają, ale nie dostają już aktualizacji.",
+  "d4e62c555651441d": "Jego wtyczki przestaną się tu pojawiać. Możesz dodać je ponownie później.",
+  "93dd9519ec94137d": ["Wydawca: ", ["publisher"]],
+  "13ed190b65e4c339": "Zainstaluj",
+  "483a1a026a1b2a6f": "Nie udało się uruchomić tej wtyczki",
+  "5cb3013a87c6a4be": ["Ta wtyczka nie może działać na ", ["environment"]],
+  "cd72331942b134e1": "Pliki tej wersji się zmieniły",
+  "02e1dc929e434bfc": ["Dostępna jest wersja ", ["version"]],
+  "80eea8bf570080ab": "Sprawdź",
+  "f73336636d3a20d8": ["Ustawienia wtyczki ", ["plugin"]],
+  "aff3c973435ee0c8": "Wtyczki mogą dodawać kolejnych dostawców i połączenia.",
+  "0b03bc2c5d351a8e": "Pliki zmienione",
+  "2536009bae96fdac": [
+    "Uruchom ponownie T3 Code na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", aby zakończyć"
+  ],
+  "2d23211033f92df6": "Zmiany wtyczek zaczną działać po ponownym uruchomieniu. Zatrzymuje ono działających agentów.",
+  "2324ba2b5457fce4": "Wtyczki dostawców są ustawione poza T3 Code",
+  "2517dab3e0e80993": "Wtyczki aplikacji są ustawione poza T3 Code",
+  "6bf133e5b806bd4f": [
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " zastępuje zapisane tu wtyczki. Usuń tę zmienną na ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ", aby je zmienić."
+  ],
+  "9cbd213977cb5ccc": [
+    "Widzisz wtyczki na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", ale to połączenie nie może ich zmieniać."
+  ],
+  "63f45b1f05b70822": "Odśwież, aby zakończyć",
+  "c19006e08f9927e0": "To okno nadal wykonuje kod wtyczki, która została usunięta lub nie jest dozwolona.",
+  "b7b7d22c19959f82": "Oficjalne",
+  "b16a0fa60a1ce747": "Nie udało się zapisać tej opcji",
+  "2c21739e2683ac5c": "Zmiany działają bez ponownego uruchamiania. Trwające sesje zachowują ustawienia, z którymi się zaczęły.",
+  "3d82e47755a19e14": ["Usunąć ", ["name"], "?"],
+  "ecea0195303bda42": "Testowanie…",
+  "b019f1079e9ff531": "Zachowaj zapisaną wartość",
+  "5eaa72a3526a18c0": "Usuń zapisaną wartość",
+  "9f8b5fb5ba56ac5b": "To połączenie nie może zarządzać dostawcami, więc nie widzi opcji tej wtyczki.",
+  "18c7294fe037be38": "Ta wtyczka nie działa. To połączenie nie może zarządzać dostawcami, więc nie widzi opcji tej wtyczki.",
+  "b25d6fd3d9160ea9": "Wczytywanie opcji…",
+  "8021e4b9e176560d": "Te opcje ustawisz po ponownym uruchomieniu.",
+  "31c3ba3d269bf243": "Usuń zapisaną wartość",
+  "6e42e145376d55d4": "Dodaj",
+  "e4fadfb523ff5708": "Nic tu jeszcze nie ma. Dodaj pozycję, aby zacząć używać tej wtyczki.",
+  "0863bd3e6f0a3123": [
+    "Te konta przestaną działać: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "d1313da978887c8e": "Nie używa tego żadne konto.",
+  "a1c7b2fa9750843d": [
+    "Używane przez: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c34332a1e7a3c9f6": "Testuj",
+  "3a75efb959ba0044": "Używaj edytora tej wtyczki",
+  "110d9fd444230a9b": [["editor"], " zastępuje wbudowany edytor wiadomości."],
+  "6bc328c8a4ced96e": "Zastępuje wbudowany edytor wiadomości.",
+  "617d00f27958dd13": "Używaj stopki tej wtyczki",
+  "2cd0f2256649098a": [["footer"], " zastępuje wbudowaną stopkę composera."],
+  "3d52c760727c987b": "Zastępuje wbudowaną stopkę composera.",
+  "c1bafe2efde77a27": "Stopka composera",
+  "99dc2bc33b72657d": "Konta",
+  "0b44371e5853ce19": "Te konta dodajesz i zmieniasz w sekcji Dostawcy.",
+  "1453b02a6b39e44e": "Każde konto wybiera własne połączenie w sekcji Dostawcy.",
+  "9ae7dc472548fd0b": "Połącz środowisko, aby zobaczyć jego wtyczki.",
+  "2cde15126a347782": [
+    "Ta wtyczka nie jest zainstalowana na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " i nie ma jej w żadnym źródle."
+  ],
+  "d972f4d966a38f75": "Strona internetowa",
+  "068d8b5061f5fac5": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "Wtyczki na"
+    },
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "170aa460e42f54f1": "Szukasz rozszerzeń funkcji lub Peekaboo? Są w sekcji Wtyczki.",
+  "60b330d6c0b5f65c": "Wtyczki",
+  "705245fa7ef8e6e2": "rozszerzenia dodatki dodaj zainstaluj zaktualizuj włącz wyłącz odinstaluj przywróć",
+  "3ad82ee73b178040": "Nie udało się zmienić wtyczek",
+  "011ec6561fdca1e6": ["Zainstalować ", ["plugin"], "?"],
+  "463f6c6ab57bfbd2": ["Zastąpić ", ["plugin"], "?"],
+  "e04e10736f2fda85": "Zastąp pliki",
+  "4cc53425d8859700": ["Wyłączyć ", ["plugin"], "?"],
+  "285dcdebf50c6b9c": ["Odinstalować ", ["plugin"], "?"],
+  "07b773573e17e28a": "Odinstaluj",
+  "5a1324598e13a988": "Przywrócić poprzednie wtyczki dostawców?",
+  "1df64832e93084ca": "Przywrócić poprzednie wtyczki aplikacji?",
+  "6bb464666d35beac": "Przywróć",
+  "f577c5888cf9e8aa": "Te konta przestaną działać. Ich ustawienia zostaną zachowane.",
+  "afce69cc836f7912": [
+    "Wydawca: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Źródło: ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ". Wtyczka działa z pełnym dostępem do ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    "."
+  ],
+  "63828a98df249f92": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " zmienia pliki wersji, którą masz już zainstalowaną. Zwykle wydawcy publikują wtedy nową wersję. Kontynuuj tylko, jeśli wiesz, skąd ta zmiana."
+  ],
+  "53b0e7ca997927a4": [
+    "Spowoduje to usunięcie wtyczki z ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Przywrócenie poprzedniego stanu jej nie odzyska."
+  ],
+  "0152673b88ac0a7a": "T3 Code zapomina też, na co jej pozwolono. Zapisane przez nią dane zostają.",
+  "83dc4859006a554c": [
+    "Spowoduje to cofnięcie ostatniej zmiany na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", na przykład instalacji lub aktualizacji. Nie przywróci odinstalowanej wtyczki."
+  ],
+  "d40a27b95bebb885": ["Modele: ", ["plugin"]],
+  "a1e9f5fc60f1d574": "wybierz model dostawca rozumowanie poziom rola agenci reguły",
+  "40a88370dc955bd5": "Połączenie zostało przerwane. Po ponownym połączeniu sprawdź stan wtyczki przed kolejną próbą.",
+  "324994b59ffaf94f": [
+    "Na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ta wtyczka nie jest dostępna ze źródła podanego w tym linku, ale jest w innym źródle."
+  ],
+  "772b45760857f50f": "Pokaż drugi wpis",
+  "d8798672f3fb2cf2": ["Używany adres: ", ["number"], ". Modele: ", ["count"]],
+  "68f1c6fce251985a": "Połączenie",
+  "1e0d054bedd42ec0": "Wybierz dostępne połączenie lub wróć do połączenia bezpośredniego.",
+  "78acdd2e648a1a3f": "Wybierz połączenie wtyczki albo zostaw „Bezpośrednio”, aby używać własnego logowania tego konta.",
+  "645a80bd3e6aefd6": "Wczytaj ponownie, aby używać tu tej wtyczki",
+  "29f5104462190c5a": "Inteligencja projektu",
+  "3f687a40d4eca48a": "Po ponownym uruchomieniu zmiany obejmą wszystkie projekty. Po wyłączeniu tej wtyczki wybrane tu funkcje będą niedostępne.",
+  "3a70b91683d91c33": "Wyszukiwanie kodu w wersjach roboczych i wątkach",
+  "0c4ff1345a967361": "Wyszukiwanie, przywoływanie i porządkowanie wpisów w pamięci",
+  "33985120a8c4db8c": "Planowanie i wyszukiwanie podsumowań",
+  "4dccbb243405f8e1": "Tym ustawieniem steruje zmienna środowiskowa.",
+  "57cd4c3d3a5351c0": "Połączenie dostawcy",
+  "9366c706e6e4abde": "konto dostawcy trasa profil punkt końcowy katalog modeli przygotowanie proxy",
+  "cee3a225865243e6": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " używa tej wtyczki, ale ta aplikacja jej nie wczytała. Jeśli ponowne wczytanie nie pomoże, zainstaluj wtyczkę na komputerze, który udostępnia aplikację."
+  ],
+  "5ab0a44809aa35b5": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " używa wersji ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ", a ta aplikacja ma ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ". Konta będą niedostępne, dopóki wersje nie będą takie same."
+  ],
+  "0eaff39ddd09585f": "Wczytywanie wtyczki…",
+  "6aab57afadf6f153": "Przed instalacją",
+  "ecd547300ae54f58": "Wymagane ponowne uruchomienie",
+  "24217a4efe22ecb1": "Nowy wpis",
+  "0cca44fa7b306a41": [
+    "Wtyczki mogą odczytywać, zmieniać i uruchamiać wszystko to, co T3 Code na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Instaluj tylko wtyczki zaufanych wydawców."
+  ],
+  "2445c58bd3dfb945": [
+    "Wtyczka zacznie działać po ponownym uruchomieniu T3 Code na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Jeśli ma opcje, ustawisz je na tej stronie."
+  ],
+  "bc74a5a861b9f496": "Wyłączenie Peekaboo wyłączyło też jego dostęp. Po włączeniu wtyczki i ponownym uruchomieniu włącz dostęp jeszcze raz.",
+  "345dd7e8462fbf7a": "Nie uruchomiono. Jeśli wymaga konfiguracji w tym środowisku, dokończ ją i uruchom ponownie T3 Code. Dziennik serwera pokazuje, który krok się nie powiódł.",
+  "1b94344a40d3b431": "To środowisko nie może jej uruchomić. Powód znajdziesz w dzienniku serwera.",
+  "399045ffedf327fd": "Użycie modeli",
+  "abf0a37c0bdc49e3": "Uruchomienia agentów, które wtyczka rozpoczyna w wątkach, nie są tu ograniczane ani liczone.",
+  "1cebc07daa63a1ba": "Wywołania modeli w tle",
+  "d8aa7e66e97ef5d5": "Wstrzymano dla wszystkich wtyczek.",
+  "4470088f510e74ee": "Limity dla wszystkich wtyczek",
+  "ee1f3ff02fb64ddf": "Zawsze dozwolone narzędzia",
+  "9dd7bb18a26da4c2": "Agenci używają tych narzędzi bez pytania.",
+  "394f80b18404035c": "Zmiany tutaj zaczną działać po ponownym uruchomieniu.",
+  "ac1e976e69a027c2": "Gdzie to znaleźć",
+  "aece6dffdce6baf7": "Panel w rozpoczętych wątkach. Otwórz go przyciskiem + w prawym panelu lub wyszukaj w palecie poleceń.",
+  "9da2aa370f25707f": "Edytor wiadomości",
+  "1d004af8d64d4ef4": "Dodaje elementy sterujące pod tekstem, który piszesz w wątku.",
+  "4984b069e93dc2f7": "Serwer nie odpowiedział, więc nie został uruchomiony ponownie.",
+  "c75197998c328a75": "Serwer nadal nie odpowiada. Sprawdź T3 Code na tym komputerze.",
+  "b631ed84236a4fa3": "Uruchom ponownie",
+  "2c6667c682fec5da": [
+    "Uruchomić ponownie T3 Code na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "?"
+  ],
+  "71e31e55e0342aff": "Nie działają tam żadni agenci.",
+  "b2322a813dc971d9": "Po ponownym uruchomieniu T3 Code wznawia przerwane wątki, gdy to możliwe.",
+  "e3a99102d006e274": "Polecenia w tamtejszych terminalach też zostaną zatrzymane.",
+  "08e32852ba2b6dde": [
+    "Na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " zamknij aplikację desktopową T3 Code i otwórz ją ponownie."
+  ],
+  "cc080536941a85b1": [
+    "Na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " uruchom ",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "t3 service restart"
+    },
+    "."
+  ],
+  "d74945456a2da33c": [
+    "Jeśli ta aplikacja uruchomiła tam T3 Code przez SSH, zamknij ją i otwórz ponownie. W przeciwnym razie zatrzymaj T3 Code na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " i uruchom tym samym poleceniem co wcześniej."
+  ],
+  "fe0e394a916ee70c": [
+    "W terminalu, w którym działa T3 Code na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", naciśnij ",
+    {
+      "t": "kbd",
+      "i": 2,
+      "c": "Ctrl+C"
+    },
+    ". Następnie uruchom to samo polecenie co wcześniej."
+  ],
+  "adcf49dcfadd13be": "To połączenie nie może zarządzać dostawcami, więc widzisz tylko nazwy. T3 Code ich nie przetestował.",
+  "04aca7cb400f1bbd": ["Ponownie uruchomiono T3 Code na ", ["environment"]],
+  "dc6df0a5478ff928": ["Nie udało się ponownie uruchomić T3 Code na ", ["environment"]],
+  "6c9a987f07be0cf2": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " działający agenci zostaną zatrzymani."],
+        "many": [["count"], " działających agentów zostanie zatrzymanych."],
+        "one": [["count"], " działający agent zostanie zatrzymany."],
+        "other": [["count"], " działającego agenta zostanie zatrzymane."]
+      }
+    ]
+  ],
+  "722acf9cdb88b136": [
+    "Ponowne uruchamianie T3 Code na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "…"
+  ],
+  "6caa5104aba19026": "Ta strona połączy się ponownie sama.",
+  "946697559511ef8b": "Zakończono sprawdzanie aktualizacji",
+  "50a7468b74bc5cd8": ["Zaktualizowano ", ["plugin"]],
+  "6585083a0de948f7": ["Zainstalowano ", ["plugin"]],
+  "d6c173b02ef74917": ["Aktualizowanie ", ["plugin"], "…"],
+  "9a62e82de1c4bf6a": ["Zaktualizuj ", ["plugin"]],
+  "c309a300704f2923": ["Instalowanie ", ["plugin"], "…"],
+  "e1a37fa731a327ec": ["Usunięto ", ["source"]],
+  "bcb5ac4b898ec2c4": "Ustawione poza T3 Code",
+  "20c0c20893884858": ["Sprawdzanie ", ["source"], "…"],
+  "86ba1d21ae6fd881": ["Spróbuj ponownie: ", ["source"]],
+  "9b66d546e7aa8454": ["Testuj ", ["name"]],
+  "4fea3739a53a651a": ["Włączono ", ["plugin"]],
+  "9e972c81849e5287": [["plugin"], " będzie mogła używać Twoich kont po ponownym uruchomieniu"],
+  "34c56b92a49c5e80": ["Wyłączono ", ["plugin"]],
+  "40a5e32cb34e21b2": ["Odinstalowano ", ["plugin"]],
+  "d33fa58188bac5cb": "Przywrócono poprzedni stan wtyczek",
+  "fb2acb50633df0cd": "Dostępne dla kont",
+  "d9580f97c71efcea": "Ta wtyczka pochodzi z nowego źródła",
+  "3564f91d21208a6e": ["Wydawca: ", ["publisher"]],
+  "1b0f37254e278496": ["Nazwa rejestru: ", ["registry"]],
+  "f71727054013b286": "Nazwa zawiera litery z innego alfabetu, które przypominają inne. Sprawdź adres.",
+  "6b117b2b1036ec6b": "Zainstalowano z lokalnej kopii.",
+  "7c2f0511b1d21503": "T3 Code nie może ustalić, skąd pochodzi ta kopia.",
+  "8a453b75f11d5817": ["Konta: ", ["names"]],
+  "30e424362d6f310e": "Zezwól na konta",
+  "7463f235e8461310": "Wymaga potwierdzenia"
 }

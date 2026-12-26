@@ -1,5 +1,7 @@
+import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import {
@@ -7,9 +9,9 @@ import {
   type ModelSelection,
   TextGenerationError,
   type TextGenerationOperation,
+  type TurnTokenUsage,
 } from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
-import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
 import {
   supportedTextGenerationOperations,
@@ -44,12 +46,73 @@ export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: 
 const TRANSCRIPTION_JSON_REPLY_INSTRUCTION =
   'Return only a JSON object with a single "transcription" string containing the cleaned transcript. This response format overrides any output-format instructions above. Do not include Markdown fences or commentary.';
 
-export type Operation = TextGenerationOperation;
+export type Operation = TextGenerationOperation | "generateFeature";
 
-export interface Request<S extends Schema.Top> {
-  readonly operation: Operation;
+/** Each report replaces this invocation's usage snapshot, including on cancellation. */
+export const ReportUsage = Context.Reference<
+  (usage: TurnTokenUsage) => Effect.Effect<void, TextGenerationError>
+>("@t3tools/provider-core/textGenerationOperations/ReportUsage", {
+  defaultValue: () => () => Effect.void,
+});
+
+const tokenCount = (value: unknown) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+// Some CLIs emit an all-zero placeholder when the backend omits usage.
+export function featureUsage(
+  counts: {
+    readonly inputTokens?: unknown;
+    readonly outputTokens?: unknown;
+    readonly cachedInputTokens?: unknown;
+    readonly cacheCreationTokens?: unknown;
+    readonly reasoningTokens?: unknown;
+  },
+  completed: boolean,
+): TurnTokenUsage {
+  const scope = { usageScope: "main_agent", hasSubagents: false } as const;
+  const inputTokens = tokenCount(counts.inputTokens);
+  const outputTokens = tokenCount(counts.outputTokens);
+  const cachedInputTokens = tokenCount(counts.cachedInputTokens);
+  const cacheCreationTokens = tokenCount(counts.cacheCreationTokens);
+  const reasoningTokens = tokenCount(counts.reasoningTokens);
+  const validCache =
+    inputTokens === undefined ||
+    (cachedInputTokens ?? 0) + (cacheCreationTokens ?? 0) <= inputTokens;
+  const validReasoning = outputTokens === undefined || (reasoningTokens ?? 0) <= outputTokens;
+  const fields = {
+    ...scope,
+    ...(validCache && cachedInputTokens !== undefined && { cachedInputTokens }),
+    ...(validCache && cacheCreationTokens !== undefined && { cacheCreationTokens }),
+    ...(validReasoning && reasoningTokens !== undefined && { reasoningTokens }),
+  };
+  if (
+    !inputTokens &&
+    !outputTokens &&
+    !fields.cachedInputTokens &&
+    !fields.cacheCreationTokens &&
+    !fields.reasoningTokens
+  )
+    return { ...scope, usageStatus: "unavailable" };
+  if (
+    completed &&
+    inputTokens !== undefined &&
+    outputTokens !== undefined &&
+    validCache &&
+    validReasoning &&
+    Object.values(counts).every((value) => value === undefined || tokenCount(value) !== undefined)
+  ) {
+    return { ...fields, usageStatus: "complete", inputTokens, outputTokens };
+  }
+  return { ...fields, usageStatus: "partial", inputTokens, outputTokens };
+}
+
+// Only runners with a dedicated feature dispatch path opt in to generateFeature.
+export interface Request<S extends Schema.Top, Op extends Operation = TextGenerationOperation> {
+  readonly operation: Op;
   readonly cwd: string;
   readonly prompt: string;
+  readonly maxOutputTokens?: number;
+  readonly beforeDispatch?: Effect.Effect<void, TextGenerationError>;
   readonly outputSchema: S;
   readonly modelSelection: ModelSelection;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
@@ -73,8 +136,8 @@ const investigationUnsupported = (operation: Operation, provider: string) =>
     detail: `${provider} cannot investigate a checkout read-only. Choose another review guide model, or source control writer model when none is set.`,
   });
 
-export type Runner = <S extends Schema.Top>(
-  request: Request<S>,
+export type Runner<Op extends Operation = TextGenerationOperation> = <S extends Schema.Top>(
+  request: Request<S, Op>,
 ) => Effect.Effect<S["Type"], TextGenerationError, S["DecodingServices"]>;
 
 export const withoutInvestigation =
@@ -104,8 +167,50 @@ export const timeoutResponse =
         );
   };
 
+const decodeJson = Schema.decodeExit(Schema.fromJsonString(Schema.Unknown));
+const isJson = (text: string) => Exit.isSuccess(decodeJson(text));
+
+const balancedValueEnd = (text: string, start: number) => {
+  const closers: Array<string> = [];
+  let inString = false;
+  let escaping = false;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaping) escaping = false;
+      else if (char === "\\") escaping = true;
+      else if (char === '"') inString = false;
+    } else if (char === '"') inString = true;
+    else if (char === "{") closers.push("}");
+    else if (char === "[") closers.push("]");
+    else if (char === "}" || char === "]") {
+      if (closers.pop() !== char) return -1;
+      if (closers.length === 0) return index;
+    }
+  }
+  return -1;
+};
+
+// Top-level JSON objects and arrays in reply order. A value that parses hides the values inside
+// it, so an array reply never decodes as its first element.
+const topLevelJsonValues = (text: string) => {
+  const values: Array<string> = [];
+  for (let start = text.search(/[[{]/); start >= 0;) {
+    const end = balancedValueEnd(text, start);
+    const value = end < 0 ? undefined : text.slice(start, end + 1);
+    let from = start + 1;
+    if (value !== undefined && isJson(value)) {
+      values.push(value);
+      from = end + 1;
+    }
+    const offset = text.slice(from).search(/[[{]/);
+    start = offset < 0 ? -1 : from + offset;
+  }
+  return values;
+};
+
 export const decodeJsonReply = <S extends Schema.Top>(
-  request: Pick<Request<S>, "operation" | "outputSchema">,
+  request: Pick<Request<S, Operation>, "operation" | "outputSchema">,
   provider: string,
   text: string,
 ) => {
@@ -115,7 +220,13 @@ export const decodeJsonReply = <S extends Schema.Top>(
       ? { onExcessProperty: "error" }
       : undefined,
   );
-  return decodeOutput(extractJsonObject(text)).pipe(
+  const trimmed = text.trim();
+  const values = isJson(trimmed) ? [] : topLevelJsonValues(trimmed);
+  return (
+    values.length === 0
+      ? decodeOutput(trimmed)
+      : Effect.firstSuccessOf(values.map((value) => decodeOutput(value)))
+  ).pipe(
     Effect.mapError(
       (cause) =>
         new TextGenerationError({

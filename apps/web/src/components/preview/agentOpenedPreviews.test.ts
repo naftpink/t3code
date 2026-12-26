@@ -3,11 +3,13 @@ import {
   type DeviceServiceState,
   type EnvironmentId,
   type PreviewSessionSnapshot,
+  type PluginPreviewSession,
+  ProjectId,
   type ServerConfig,
   ThreadId,
 } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, rs } from "@rstest/core";
 
 import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../../previewMiniPlayerStore";
 import {
@@ -25,6 +27,7 @@ import {
 import { hostRightPanel, useRightPanelStore } from "../../rightPanelStore";
 import {
   applyDeviceSnapshot,
+  applyPluginPreviewSnapshot,
   dockFloatingPreviewInPanel,
   floatPanelSurfaceOnClose,
   followPreviewSessions,
@@ -36,7 +39,7 @@ import {
   startEnvironmentDeviceWatches,
 } from "./agentOpenedPreviews";
 
-vi.mock("../../state/entities", () => ({
+rs.mock("../../state/entities", () => ({
   readEnvironmentSupportsServerBrowser: () => true,
 }));
 
@@ -618,7 +621,7 @@ describe("startEnvironmentDeviceWatches", () => {
     ).pipe(Atom.keepAlive);
 
     const active = new Set<EnvironmentId>();
-    const watchEnvironment = vi.fn((environmentId: EnvironmentId) => {
+    const watchEnvironment = rs.fn((environmentId: EnvironmentId) => {
       active.add(environmentId);
       return () => {
         active.delete(environmentId);
@@ -859,7 +862,7 @@ describe("startEnvironmentDeviceWatches", () => {
 
     let activeWatches = 0;
     let nextSnapshot: DeviceServiceState = deviceState({ sessions: [session] });
-    const watchEnvironment = vi.fn((environmentId: EnvironmentId) => {
+    const watchEnvironment = rs.fn((environmentId: EnvironmentId) => {
       activeWatches += 1;
       let stopped = false;
       // Mirrors `appAtomRegistry.subscribe(..., { immediate: true })` firing before returning.
@@ -954,7 +957,7 @@ describe("startEnvironmentDeviceWatches", () => {
     ).pipe(Atom.keepAlive);
 
     const active = new Set<EnvironmentId>();
-    const watchEnvironment = vi.fn((environmentId: EnvironmentId) => {
+    const watchEnvironment = rs.fn((environmentId: EnvironmentId) => {
       active.add(environmentId);
       return () => {
         active.delete(environmentId);
@@ -1012,5 +1015,92 @@ describe("startEnvironmentDeviceWatches", () => {
 
     stop();
     registry.dispose();
+  });
+});
+
+describe("applyPluginPreviewSnapshot", () => {
+  const preview: PluginPreviewSession = {
+    sessionId: "session",
+    incarnation: "first",
+    scope: {
+      environmentId: ref.environmentId,
+      projectId: ProjectId.make("project"),
+      threadId: ref.threadId,
+    },
+    pluginId: "fixture",
+    releaseId: "release",
+    generation: "generation",
+    previewId: "screen",
+    previewTitle: "Screen",
+    status: "active",
+    observation: null,
+    target: {
+      executionHostId: "host",
+      sourceSessionId: "source",
+      targetId: "screen",
+      title: "Screen",
+    },
+  };
+  it("uses the first snapshot as a baseline and never reopens a dismissed view for new frames", () => {
+    setup();
+    applyPluginPreviewSnapshot(ref.environmentId, { sessions: [preview] }, floating);
+    expect(miniPlayerSource()).toBeUndefined();
+    const next = { ...preview, incarnation: "next" };
+    applyPluginPreviewSnapshot(ref.environmentId, { sessions: [next] }, floating);
+    expect(miniPlayerSource()).toMatchObject({ kind: "plugin", target: { incarnation: "next" } });
+    usePreviewMiniPlayerStore.getState().close(ref);
+    applyPluginPreviewSnapshot(
+      ref.environmentId,
+      {
+        sessions: [
+          {
+            ...next,
+            observation: {
+              mediaId: "image",
+              sequence: 2,
+              width: 640,
+              height: 360,
+              capturedAt: "2026-12-01T00:00:00.000Z",
+              purpose: "viewer",
+            },
+          },
+        ],
+      },
+      floating,
+    );
+    expect(miniPlayerSource()).toBeUndefined();
+    applyPluginPreviewSnapshot(
+      ref.environmentId,
+      { sessions: [{ ...next, incarnation: "new-source" }] },
+      floating,
+    );
+    expect(miniPlayerSource()).toMatchObject({
+      kind: "plugin",
+      target: { incarnation: "new-source" },
+    });
+  });
+  it("offers the existing panel when floating is disabled and retains ended metadata until deletion", () => {
+    setup();
+    applyPluginPreviewSnapshot(ref.environmentId, { sessions: [] }, floating);
+    applyPluginPreviewSnapshot(
+      ref.environmentId,
+      { sessions: [preview] },
+      { ...floating, autoShowFloatingPreview: false },
+    );
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.surfaces[0]).toMatchObject({
+      kind: "plugin-preview",
+      target: { sessionId: preview.sessionId, incarnation: preview.incarnation },
+    });
+    usePreviewMiniPlayerStore
+      .getState()
+      .open(ref, { kind: "plugin", target: preview, title: preview.target.title });
+    applyPluginPreviewSnapshot(
+      ref.environmentId,
+      { sessions: [{ ...preview, status: "ended" }] },
+      floating,
+    );
+    expect(miniPlayerSource()?.kind).toBe("plugin");
+    applyPluginPreviewSnapshot(ref.environmentId, { sessions: [] }, floating);
+    expect(miniPlayerSource()).toBeUndefined();
   });
 });

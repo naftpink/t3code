@@ -1,28 +1,29 @@
 import type { AgentOptions, RunResult, SDKMessage } from "@cursor/sdk";
-import { ProviderInstanceId, TextGenerationError } from "@t3tools/contracts";
+import { ProviderInstanceId, TextGenerationError, type TurnTokenUsage } from "@t3tools/contracts";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import { CursorSettings } from "../settings.ts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "effect-rstest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { createModelSelection } from "@t3tools/shared/model";
-import { beforeEach, vi } from "vite-plus/test";
+import { beforeEach, rs } from "@rstest/core";
 
 import { makeCursorTextGeneration } from "./textGeneration.ts";
 import * as CursorSdk from "./CursorSdk.ts";
 import type { CursorAgentSdkTextGenerateInput } from "./CursorAgentSdk.ts";
 
-const cursorSdkMock = vi.hoisted(() => ({
+const cursorSdkMock = rs.hoisted(() => ({
   messages: [] as SDKMessage[],
-  create: vi.fn<(options: AgentOptions) => Promise<unknown>>(),
-  send: vi.fn<(prompt: string) => Promise<unknown>>(),
-  close: vi.fn(),
-  cancel: vi.fn(async () => {}),
-  storeOpen: vi.fn<(options: unknown) => Promise<unknown>>(),
-  storeDispose: vi.fn(async () => {}),
-  prompt: vi.fn<(prompt: string, options: unknown) => Promise<RunResult>>(async () => ({
+  create: rs.fn<(options: AgentOptions) => Promise<unknown>>(),
+  send: rs.fn<(prompt: string) => Promise<unknown>>(),
+  close: rs.fn(),
+  cancel: rs.fn(async () => {}),
+  storeOpen: rs.fn<(options: unknown) => Promise<unknown>>(),
+  storeDispose: rs.fn(async () => {}),
+  prompt: rs.fn<(prompt: string, options: unknown) => Promise<RunResult>>(async () => ({
     id: "run-cursor-text-generation-test",
     status: "finished",
     result:
@@ -30,10 +31,10 @@ const cursorSdkMock = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("./sdk.ts", () => ({
+rs.mock("./sdk.ts", () => ({
   loadCursorSdk: () => ({
     Agent: { create: cursorSdkMock.create },
-    createAgentPlatform: vi.fn(),
+    createAgentPlatform: rs.fn(),
   }),
   loadCursorSqlite: () => ({ SqliteLocalAgentStore: { open: cursorSdkMock.storeOpen } }),
 }));
@@ -497,9 +498,109 @@ describe("CursorTextGeneration", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  const featureInput = {
+    cwd: "/host-owned",
+    modelSelection: evaluationInput.modelSelection,
+    prompt: "Name the demo.",
+    outputSchema: Schema.Struct({ name: Schema.String }),
+    beforeDispatch: Effect.void,
+  };
+  const featureResult: RunResult = {
+    ...evaluationResult,
+    result: '{"name":"demo"}',
+    usage: {
+      inputTokens: 10,
+      outputTokens: 2,
+      cacheReadTokens: 4,
+      cacheWriteTokens: 0,
+      totalTokens: 12,
+    },
+  };
+
+  it.effect("checks a feature request right before its only send and reports usage", () =>
+    Effect.gen(function* () {
+      cursorSdkMock.prompt.mockResolvedValueOnce(featureResult);
+      const usage: Array<TurnTokenUsage> = [];
+      const generation = yield* makeCursorTextGeneration(cursorSettings, { CURSOR_API_KEY: "key" });
+      const output = yield* generation
+        .generateFeature({
+          ...featureInput,
+          beforeDispatch: Effect.sync(() => {
+            expect(cursorSdkMock.create).toHaveBeenCalledOnce();
+            expect(cursorSdkMock.send).not.toHaveBeenCalled();
+          }),
+        })
+        .pipe(
+          Effect.provideService(TextGenerationOperations.ReportUsage, (reported) =>
+            Effect.sync(() => {
+              usage.push(reported);
+            }),
+          ),
+        );
+      expect(output).toEqual({ name: "demo" });
+      expect(cursorSdkMock.send).toHaveBeenCalledOnce();
+      expect(cursorSdkMock.create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          tools: [],
+          local: expect.objectContaining({
+            settingSources: [],
+            sandboxOptions: { enabled: true },
+            enableAgentRetries: false,
+          }),
+        }),
+      );
+      expect(usage).toEqual([
+        expect.objectContaining({ usageStatus: "complete", inputTokens: 10, outputTokens: 2 }),
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("sends nothing when the check before a feature request fails", () =>
+    Effect.gen(function* () {
+      const refused = new TextGenerationError({ operation: "generateFeature", detail: "stale" });
+      const generation = yield* makeCursorTextGeneration(cursorSettings, { CURSOR_API_KEY: "key" });
+      const error = yield* generation
+        .generateFeature({ ...featureInput, beforeDispatch: Effect.fail(refused) })
+        .pipe(Effect.asVoid, Effect.flip);
+      expect(error).toBe(refused);
+      expect(cursorSdkMock.send).not.toHaveBeenCalled();
+      expect(cursorSdkMock.close).toHaveBeenCalledOnce();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    {
+      name: "changed max mode",
+      result: { ...featureResult, model: { ...featureResult.model!, maxMode: true } },
+    },
+    { name: "invalid output", result: { ...featureResult, result: "Not JSON" } },
+    { name: "another model", result: { ...featureResult, model: { id: "different-model" } } },
+    { name: "a failed run", result: { ...featureResult, status: "error" as const } },
+  ])("does not repeat a feature request after $name", ({ result }) =>
+    Effect.gen(function* () {
+      cursorSdkMock.prompt.mockResolvedValue(result);
+      const generation = yield* makeCursorTextGeneration(cursorSettings, { CURSOR_API_KEY: "key" });
+      const error = yield* generation
+        .generateFeature(featureInput)
+        .pipe(Effect.asVoid, Effect.flip);
+      expect(error.operation).toBe("generateFeature");
+      expect(cursorSdkMock.send).toHaveBeenCalledOnce();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("does not run a feature request without the sandbox", () =>
+    Effect.gen(function* () {
+      cursorSdkMock.create.mockRejectedValueOnce(new Error("sandboxing is not supported"));
+      const generation = yield* makeCursorTextGeneration(cursorSettings, { CURSOR_API_KEY: "key" });
+      yield* generation.generateFeature(featureInput).pipe(Effect.asVoid, Effect.flip);
+      expect(cursorSdkMock.create).toHaveBeenCalledOnce();
+      expect(cursorSdkMock.send).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("delegates to sdkRunner.textGenerate without loading the in-process SDK", () =>
     Effect.gen(function* () {
-      const textGenerate = vi.fn((input: CursorAgentSdkTextGenerateInput) =>
+      const textGenerate = rs.fn((input: CursorAgentSdkTextGenerateInput) =>
         Effect.succeed(
           input.evaluating
             ? evaluationResult

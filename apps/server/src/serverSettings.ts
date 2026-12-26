@@ -6,6 +6,8 @@ import {
   ProjectId,
   ProjectScript,
   PROVIDER_DISPLAY_NAMES,
+  PROVIDER_PREPARATION_ENV,
+  isProviderPreparationVariable,
   keepUnknownOverrideKeys,
   ProjectSettingsOverrides,
   type ProviderInstanceConfig,
@@ -19,14 +21,19 @@ import {
   ServerSettings,
   ServerSettingsError,
   type ServerSettingsPatch,
+  type SettingsFileFault,
+  type SettingsRejectedIssue,
   type ManagedPolicySummary,
   globalIdleCompaction,
   isSecretReference,
   type SecretReference,
+  type SecretProviderId,
+  ThreadPolicyDefaultSelection,
   withIdleCompaction,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -48,6 +55,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
@@ -56,6 +64,7 @@ import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import {
   applyServerSettingsPatch,
+  changesThreadPolicyDefaults,
   setProjectMcpServer,
   deriveLegacyProjectOverrides,
   fallbackTextGenerationModelSelection,
@@ -63,8 +72,12 @@ import {
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
-import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
-import { competingCliEnvironment } from "./provider/cliProxyEnvironment.ts";
+import * as SecretProviderCatalog from "./secrets/SecretProviderCatalog.ts";
+import {
+  prepareSecretProviderPatch,
+  publicSecretProviderConfigs,
+} from "./secrets/secretProviderSettings.ts";
+import { makeSettingsFileFault } from "./settingsFileFault.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
 import {
   readSecretFieldValues,
@@ -83,7 +96,6 @@ import {
   mapSettingsSecretValues,
   withoutRemovedSecretProviderReferences,
   withoutRedirectedSecrets,
-  CLI_PROXY_SECRET_NAME,
   SECRET_REDACTED,
   type SettingsSecret,
 } from "./settingsSecrets.ts";
@@ -94,7 +106,14 @@ export {
 } from "@t3tools/shared/serverSettings";
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
-const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));
+const encodeServerSettingsJson = Schema.encodeUnknownEffect(
+  fromJsonStringPretty(
+    Schema.Struct({
+      ...ServerSettings.fields,
+      cliProxy: Schema.optionalKey(Schema.Unknown),
+    }),
+  ),
+);
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 
 const textEncoder = new TextEncoder();
@@ -104,7 +123,9 @@ const textDecoder = new TextDecoder();
 const normalizeProviderInstances = (settings: ServerSettings): ServerSettings => {
   let changed = false;
   const providerInstances: Record<string, ProviderInstanceConfig> = {};
-  for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
+  for (const [instanceId, saved] of Object.entries(settings.providerInstances)) {
+    const instance = retireNativeRoute(saved);
+    changed ||= instance !== saved;
     const config = instance.config;
     // Leave malformed flags for driver schema validation rather than silently repairing them.
     if (
@@ -184,6 +205,7 @@ export interface SettingsClient {
 export function redactServerSettingsForClient(
   settings: ServerSettings,
   client: SettingsClient,
+  catalog: typeof SecretProviderCatalog.SecretProviderCatalog.Service = SecretProviderCatalog.SecretProviderCatalog.defaultValue(),
 ): ServerSettings {
   const redacted = mapSettingsSecrets(settings, (secret) =>
     secret.sensitive
@@ -199,7 +221,7 @@ export function redactServerSettingsForClient(
   return redactMcpServerSecrets({
     ...shaped,
     observability: mapObservabilityUrls(shaped.observability, redactConfiguredUrl),
-    secretProviders: withoutUnknownSecretProviderConfigs(shaped),
+    secretProviders: publicSecretProviderConfigs(shaped.secretProviders, catalog),
     // Older clients decode only "cliproxy" sources and reject the whole settings payload otherwise.
     usageLimitSources: client.httpUsageLimitSources
       ? shaped.usageLimitSources
@@ -245,19 +267,6 @@ function withEchoedSecretReferences(current: ServerSettings, next: ServerSetting
   return mapSettingsSecretValues(next, (value, secretName) =>
     value === SECRET_REDACTED ? (references.get(secretName) ?? value) : value,
   );
-}
-
-// A newer kind's config may hold credentials this build cannot recognize, so it never leaves the server.
-function withoutUnknownSecretProviderConfigs(
-  settings: ServerSettings,
-): ServerSettings["secretProviders"] {
-  return Object.fromEntries(
-    Object.entries(settings.secretProviders).map(([id, entry]) => {
-      if (secretProviderConfigGuards.has(entry.kind)) return [id, entry];
-      const { config: _config, ...envelope } = entry;
-      return [id, envelope];
-    }),
-  ) as ServerSettings["secretProviders"];
 }
 
 const RETIRED_INSTANCE_ID =
@@ -343,40 +352,6 @@ export function applyProviderInstanceMutation(
   return { ...settings, providerInstances, projectSettingsOverrides };
 }
 
-const secretProviderConfigGuards = new Map(
-  secretProviderDefinitions.definitions.map((definition) => [
-    definition.kind as string,
-    Schema.is(definition.configSchema),
-  ]),
-);
-
-// Rejects a kind this server has not loaded rather than storing a config it cannot check.
-function ensureSecretProviderWritesAllowed(
-  patch: ServerSettingsPatch,
-  settingsPath: string,
-): Effect.Effect<void, ServerSettingsError> {
-  for (const [id, entry] of Object.entries(patch.secretProviders ?? {})) {
-    if (entry === null) continue;
-    const isConfig = secretProviderConfigGuards.get(entry.kind);
-    const problem =
-      isConfig === undefined
-        ? `Unsupported secret provider kind: ${entry.kind}.`
-        : isConfig(entry.config)
-          ? undefined
-          : `Invalid ${entry.kind} config for secret provider ${id}.`;
-    if (problem !== undefined) {
-      return Effect.fail(
-        new ServerSettingsError({
-          settingsPath,
-          operation: "write-secret-provider",
-          cause: new Error(problem),
-        }),
-      );
-    }
-  }
-  return Effect.void;
-}
-
 function ensureProviderInstanceMutationAllowed(
   settings: ServerSettings,
   mutation: ProviderInstanceMutation,
@@ -397,6 +372,126 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
+interface SecretUseSelection {
+  /** Absent when the value was typed, so only the requester and project can invalidate it. */
+  readonly secretProviderId?: SecretProviderId;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly projectId: ProjectId;
+}
+
+interface SecretUseWriteIntent {
+  readonly patch: ServerSettingsPatch;
+  readonly mutation?: ProviderInstanceMutation | undefined;
+}
+
+// Revisions belong to committed configuration, not decoded object identity. Equal reloads and
+// unrelated MCP writes preserve approvals; a relevant replacement can never restore an old fence.
+const makeSecretUseRevisions = () => {
+  let generation = 0;
+  type Entry = { readonly value: unknown; readonly revision: number };
+  const providers = new Map<string, Entry>();
+  const requesters = new Map<string, Entry>();
+  const projects = new Map<string, Entry>();
+  const observeMap = (
+    entries: Map<string, Entry>,
+    next: Readonly<Record<string, unknown>>,
+    replaced: ReadonlySet<string>,
+  ) => {
+    for (const key of new Set([...entries.keys(), ...Object.keys(next), ...replaced])) {
+      const value = Object.hasOwn(next, key) ? next[key] : undefined;
+      if (replaced.has(key) || !Equal.equals(entries.get(key)?.value, value)) {
+        entries.set(key, { value, revision: ++generation });
+      }
+    }
+  };
+  return {
+    observe(settings: ServerSettings, intent?: SecretUseWriteIntent) {
+      observeMap(
+        providers,
+        Object.fromEntries(
+          Object.entries(settings.secretProviders).map(([id, entry]) => [
+            id,
+            { kind: entry.kind, config: entry.config },
+          ]),
+        ),
+        new Set(
+          Object.entries(intent?.patch.secretProviders ?? {}).flatMap(([id, entry]) =>
+            entry === null || Object.hasOwn(entry, "config") ? [id] : [],
+          ),
+        ),
+      );
+      observeMap(
+        requesters,
+        settings.providerInstances,
+        new Set([
+          ...Object.keys(intent?.patch.providerInstances ?? {}),
+          ...(intent?.mutation === undefined ? [] : [intent.mutation.instanceId]),
+        ]),
+      );
+      observeMap(
+        projects,
+        Object.fromEntries(
+          Object.entries(settings.projectSettingsOverrides).map(([id, entry]) => [
+            id,
+            entry.providerInstances,
+          ]),
+        ),
+        new Set(
+          Object.entries(intent?.patch.projectSettingsOverrides ?? {}).flatMap(([id, entry]) =>
+            entry === null || Object.hasOwn(entry, "providerInstances") ? [id] : [],
+          ),
+        ),
+      );
+    },
+    revision(selection: SecretUseSelection) {
+      return [
+        selection.secretProviderId === undefined
+          ? 0
+          : (providers.get(selection.secretProviderId)?.revision ?? 0),
+        requesters.get(selection.providerInstanceId)?.revision ?? 0,
+        projects.get(selection.projectId)?.revision ?? 0,
+      ].join(":");
+    },
+  };
+};
+
+/** Names the setting at fault but never its value, which can hold a secret. */
+export class ThreadPolicyDefaultError extends Schema.TaggedError<ThreadPolicyDefaultError>()(
+  "ThreadPolicyDefaultError",
+  {
+    problem: Schema.Literals(["unreadable", "not-an-object", "invalid-setting"]),
+    setting: Schema.optionalKey(Schema.String),
+  },
+) {
+  override get message(): string {
+    const unknownPolicy =
+      "T3 Code cannot tell which thread policy to use for new threads in this project";
+    if (this.problem === "unreadable")
+      return `T3 Code could not read settings.json, so ${unknownPolicy}. On the computer running T3 Code, check that the file can be opened, then try again.`;
+    const [fault, fix] =
+      this.setting === undefined
+        ? ["it is not a valid JSON object", "fix the file"]
+        : [`${this.setting} is not valid`, "correct that setting"];
+    return `settings.json was rejected because ${fault}, so ${unknownPolicy}. On the computer running T3 Code, ${fix}, then try again. Running "t3 doctor" there shows where the file is.`;
+  }
+}
+
+function preservePluginModelChoices(current: ServerSettings, patch: ServerSettingsPatch) {
+  return {
+    ...patch,
+    setPluginModelRoles: Object.fromEntries(
+      Object.entries(patch.setPluginModelRoles ?? {}).filter(
+        ([id]) => !Object.hasOwn(current.pluginModelRoles, id),
+      ),
+    ),
+    setPluginModelPreferences: Object.fromEntries(
+      Object.entries(patch.setPluginModelPreferences ?? {}).filter(
+        ([id]) => !Object.hasOwn(current.pluginModelPreferences, id),
+      ),
+    ),
+  };
+}
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -409,13 +504,35 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /**
+     * The policy new threads in a project inherit. Still answers while the settings file is
+     * rejected, and fails only when the file cannot say whether a policy was chosen.
+     */
+    readonly getThreadPolicyDefault: (
+      projectId: ProjectId | null,
+    ) => Effect.Effect<ThreadPolicyDefaultSelection, ThreadPolicyDefaultError>;
+
+    /** Host-only approval fence, read with the corresponding committed settings under the write lock. */
+    readonly getSecretUseSnapshot: (
+      selection: SecretUseSelection,
+    ) => Effect.Effect<
+      { readonly settings: ServerSettings; readonly revision: string },
+      ServerSettingsError
+    >;
+
+    /** `allowThreadPolicyDefaultChanges: false` refuses a write that changes a thread policy default. */
     readonly updateSettings: (
       patch: ServerSettingsPatch,
+      options?: {
+        readonly allowThreadPolicyDefaultChanges?: boolean;
+        readonly preserveSavedPluginModelChoices?: boolean;
+      },
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
+      options?: { readonly allowThreadPolicyDefaultChanges?: boolean },
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
@@ -424,6 +541,9 @@ export class ServerSettingsService extends Context.Service<
       name: McpServerName,
       server: McpServerProjectOverride | null,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    /** Set while the settings file is rejected and `getSettings` answers with defaults. */
+    readonly getFileIssue: Effect.Effect<SettingsRejectedIssue | undefined>;
 
     readonly withSettingsSnapshot: <A, E, R>(
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
@@ -441,6 +561,19 @@ export class ServerSettingsService extends Context.Service<
   ) => layerTest(overrides, managedPolicy);
 }
 
+// Compared under the write lock, so a reset that reveals an inherited policy counts as a change.
+const refuseThreadPolicyDefaultChange = (
+  current: ServerSettings,
+  next: ServerSettings,
+  settingsPath: string,
+  options?: { readonly allowThreadPolicyDefaultChanges?: boolean },
+) =>
+  options?.allowThreadPolicyDefaultChanges === false && changesThreadPolicyDefaults(current, next)
+    ? Effect.fail(
+        new ServerSettingsError({ settingsPath, operation: "write-thread-policy-default" }),
+      )
+    : Effect.void;
+
 const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   overrides: DeepPartial<ServerSettings> = {},
   managedPolicy?: ManagedPolicySummary,
@@ -457,6 +590,8 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       ? { providerHealthRefreshInterval: providerHealthRefreshInterval as Duration.Duration }
       : {}),
   });
+  const secretUseRevisions = makeSecretUseRevisions();
+  secretUseRevisions.observe(resolveTextGenerationProvider(initialSettings));
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const writeSemaphore = yield* Semaphore.make(1);
@@ -464,13 +599,22 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    options?: { readonly allowThreadPolicyDefaultChanges?: boolean },
+    intent?: SecretUseWriteIntent,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Ref.get(currentSettingsRef).pipe(
-        Effect.flatMap(update),
-        Effect.flatMap(normalizeServerSettings),
+        Effect.flatMap((current) =>
+          update(current).pipe(
+            Effect.flatMap(normalizeServerSettings),
+            Effect.tap((next) =>
+              refuseThreadPolicyDefaultChange(current, next, "test settings", options),
+            ),
+          ),
+        ),
         Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
         Effect.map(resolveTextGenerationProvider),
+        Effect.tap((resolved) => Effect.sync(() => secretUseRevisions.observe(resolved, intent))),
         Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
       ),
     );
@@ -480,22 +624,57 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    updateSettings: (patch) =>
-      updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+    getThreadPolicyDefault: (projectId) =>
+      getSettings.pipe(
+        Effect.orDie,
+        Effect.map(
+          (settings) =>
+            resolveProjectSettings(settings, projectId).settings.defaultThreadPolicySelection,
+        ),
       ),
-    updateProviderInstance: (mutation, patch = {}) =>
-      updateTestSettings((currentSettings) =>
-        Effect.gen(function* () {
-          yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
-          const patched = applyServerSettingsPatch(currentSettings, patch);
-          return applyProviderInstanceMutation(patched, mutation);
-        }),
+    getSecretUseSnapshot: (selection) =>
+      writeSemaphore.withPermits(1)(
+        getSettings.pipe(
+          Effect.map((settings) => ({
+            settings,
+            revision: secretUseRevisions.revision(selection),
+          })),
+        ),
+      ),
+    updateSettings: (patch, options) =>
+      updateTestSettings(
+        (current) =>
+          Effect.succeed(
+            applyServerSettingsPatch(
+              current,
+              options?.preserveSavedPluginModelChoices
+                ? preservePluginModelChoices(current, patch)
+                : patch,
+            ),
+          ),
+        options,
+        { patch },
+      ),
+    updateProviderInstance: (mutation, patch = {}, options) =>
+      updateTestSettings(
+        (currentSettings) =>
+          Effect.gen(function* () {
+            yield* ensureProviderInstanceMutationAllowed(
+              currentSettings,
+              mutation,
+              "test settings",
+            );
+            const patched = applyServerSettingsPatch(currentSettings, patch);
+            return applyProviderInstanceMutation(patched, mutation);
+          }),
+        options,
+        { patch, mutation },
       ),
     updateProjectMcpServer: (projectId, name, server) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
       ),
+    getFileIssue: Effect.undefined,
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
     get streamChanges() {
@@ -548,6 +727,59 @@ const decodeSettingsFileJsonExit = Schema.decodeUnknownExit(fromLenientJson(Sche
 
 const isSettingsRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
 
+const retiredCliHomeEnvironment = {
+  codex: [
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "OPENAI_BASE_URL",
+    "ACCESS_TOKEN",
+    "T3CODE_CODEX_LAUNCH_ARGS",
+  ],
+  claudeAgent: [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+  ],
+};
+
+function retireNativeRoute<
+  T extends {
+    readonly driver?: unknown;
+    readonly config?: unknown;
+    readonly environment?: unknown;
+  },
+>(instance: T): T {
+  if (
+    (instance.driver !== "codex" && instance.driver !== "claudeAgent") ||
+    !isSettingsRecord(instance.config) ||
+    !Object.hasOwn(instance.config, "useCliProxy")
+  ) {
+    return instance;
+  }
+  const { useCliProxy, ...config } = instance.config;
+  if (useCliProxy !== true) return { ...instance, config };
+  const environment = instance.environment;
+  if (environment !== undefined && !Array.isArray(environment)) return instance;
+  return {
+    ...instance,
+    config,
+    environment: [
+      ...(environment ?? []).filter(
+        (entry: unknown) =>
+          !isSettingsRecord(entry) ||
+          typeof entry.name !== "string" ||
+          !isProviderPreparationVariable(entry.name),
+      ),
+      { name: PROVIDER_PREPARATION_ENV, value: "legacy-provider-route", sensitive: false },
+    ],
+  };
+}
+
 type RetiredCliHomePath = (driver: "codex" | "claude", instanceId: string) => string;
 
 // The retired CLI account mode ran each instance in its own home under the state directory.
@@ -562,11 +794,11 @@ function retireProviderConfig(raw: unknown, retiredCliHomePath: RetiredCliHomePa
     return { settings: raw, secretNames, retiredCliConfig: false };
   }
   let retiredCliConfig = false;
-  const instances = Object.entries(raw.providerInstances).map(([id, instance]) => {
-    if (!isSettingsRecord(instance) || !isSettingsRecord(instance.config)) {
-      return [id, instance];
-    }
-    const { config } = instance;
+  const instances = Object.entries(raw.providerInstances).map(([id, saved]) => {
+    if (!isSettingsRecord(saved) || !isSettingsRecord(saved.config)) return [id, saved];
+    const instance = retireNativeRoute(saved);
+    retiredCliConfig ||= instance !== saved;
+    const config = isSettingsRecord(instance.config) ? instance.config : {};
     const supportsRetiredInference = ["codex", "claudeAgent", "pi", "opencode"].includes(
       String(instance.driver),
     );
@@ -637,9 +869,7 @@ function retireProviderConfig(raw: unknown, retiredCliHomePath: RetiredCliHomePa
           config: nativeConfig,
           environment: [
             ...environment,
-            ...Object.keys(
-              competingCliEnvironment[instance.driver === "codex" ? "codex" : "claudeAgent"],
-            )
+            ...retiredCliHomeEnvironment[instance.driver === "codex" ? "codex" : "claudeAgent"]
               .filter((name) => !saved.has(name))
               .map((name) => ({ name, value: "", sensitive: false })),
           ],
@@ -661,16 +891,17 @@ const decodePersistedServerSettingsExit = Schema.decodeUnknownExit(PersistedServ
 
 /**
  * The settings on disk with the managed policy laid over them, read without the service: no
- * database, no write, no legacy migration. A missing or unreadable file reads as the defaults.
+ * database, no write, no legacy migration. A missing file reads as the defaults.
  */
 export const readServerSettingsFromDisk = Effect.gen(function* () {
   const { settingsPath, stateDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
-  const raw = yield* fs.readFileString(settingsPath).pipe(Effect.option);
+  const raw = yield* readSettingsFile(fs, settingsPath).pipe(Effect.option);
+  if (Option.isNone(raw)) return managed.applyLocks(rejectedFileSettings(managed));
   return managed.applyLocks(
-    Option.isNone(raw)
+    raw.value === undefined
       ? managed.defaults
       : decodeSettingsFile(raw.value, managed, retiredCliHomePath(path, stateDir)).settings,
   );
@@ -682,16 +913,61 @@ export const readServerSettingsFileFailure = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
-  const raw = yield* fs.readFileString(settingsPath).pipe(Effect.option);
-  if (Option.isNone(raw)) return Option.none<{ settingsPath: string; reason: string }>();
-  const { failure } = decodeSettingsFile(raw.value, managed, retiredCliHomePath(path, stateDir));
-  if (failure === undefined) return Option.none();
-  const squashed = Cause.squash(failure);
-  return Option.some({
-    settingsPath,
-    reason: squashed instanceof Error ? squashed.message : String(squashed),
-  });
+  const raw = yield* readSettingsFile(fs, settingsPath).pipe(Effect.option);
+  if (Option.isNone(raw)) {
+    return Option.some<{ settingsPath: string; fault: SettingsFileFault }>({
+      settingsPath,
+      fault: { reason: "unreadable" },
+    });
+  }
+  if (raw.value === undefined) return Option.none();
+  const { failure: fault } = decodeSettingsFile(
+    raw.value,
+    managed,
+    retiredCliHomePath(path, stateDir),
+  );
+  return fault === undefined ? Option.none() : Option.some({ settingsPath, fault });
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFileFailure"));
+
+const decodeThreadPolicyDefaultExit = Schema.decodeUnknownExit(ThreadPolicyDefaultSelection);
+
+/**
+ * The policy a rejected settings file chose for a project, judged by the values that decide it, so
+ * a bad value anywhere else neither hides the choice nor blocks new threads.
+ */
+function readRejectedThreadPolicyDefault(
+  raw: string,
+  managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
+  projectId: ProjectId | null,
+): Effect.Effect<ThreadPolicyDefaultSelection, ThreadPolicyDefaultError> {
+  const parsed = decodeSettingsFileJsonExit(raw);
+  const file = Exit.isSuccess(parsed) ? managed.withDefaults(parsed.value) : undefined;
+  if (!isSettingsRecord(file))
+    return Effect.fail(new ThreadPolicyDefaultError({ problem: "not-an-object" }));
+  const invalid = (setting: string) =>
+    Effect.fail(new ThreadPolicyDefaultError({ problem: "invalid-setting", setting }));
+
+  let chosen = file.defaultThreadPolicySelection;
+  let setting = "defaultThreadPolicySelection";
+  const projects = file.projectSettingsOverrides;
+  if (projectId !== null && projects !== undefined) {
+    if (!isSettingsRecord(projects)) return invalid("projectSettingsOverrides");
+    // The settings schema trims project ids too.
+    const saved = Object.entries(projects).findLast(([id]) => id.trim() === projectId);
+    if (saved !== undefined) {
+      const [, project] = saved;
+      const path = `projectSettingsOverrides.${projectId}`;
+      if (!isSettingsRecord(project)) return invalid(path);
+      if (project.defaultThreadPolicySelection !== undefined) {
+        chosen = project.defaultThreadPolicySelection;
+        setting = `${path}.defaultThreadPolicySelection`;
+      }
+    }
+  }
+  const selection = decodeThreadPolicyDefaultExit(chosen ?? null);
+  return Exit.isSuccess(selection) ? Effect.succeed(selection.value) : invalid(setting);
+}
+
 const LegacyProviderSettingsJson = fromLenientJson(
   Schema.Struct({
     providers: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
@@ -702,6 +978,34 @@ const LegacyProviderSettingsJson = fromLenientJson(
   }),
 );
 const decodeLegacyProviderSettingsJsonExit = Schema.decodeUnknownExit(LegacyProviderSettingsJson);
+const settingsFileFault = makeSettingsFileFault([
+  PersistedServerSettings,
+  LegacyProviderSettingsJson,
+]);
+
+/** The file's text, or undefined when there is no file. */
+const readSettingsFile = (fs: FileSystem.FileSystem, settingsPath: string) =>
+  fs
+    .exists(settingsPath)
+    .pipe(
+      Effect.flatMap((exists) => (exists ? fs.readFileString(settingsPath) : Effect.undefined)),
+    );
+
+/** A rejected file may hold choices we can no longer read, so opt-in behaviour stays off. */
+const rejectedFileSettings = (
+  managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
+): ServerSettings => ({
+  ...managed.defaults,
+  continueThreadsAfterServerUpdate: false,
+  usageHistoryRetentionDays: "unlimited",
+  requireConnectDeviceApproval: true,
+  enablePreviewTunnel: false,
+  enableAgentBrowserAccess: false,
+  defaultRuntimeMode: "approval-required",
+  sidebarAutoSettleAfterDays: null,
+  sidebarAutoSettleOnMerge: false,
+  promptSuggestionsEnabled: false,
+});
 
 /**
  * An MCP server written the way other agents' configs and server docs write one, as
@@ -792,7 +1096,7 @@ function readInstanceBinaryPaths(file: unknown): unknown {
 
 /**
  * A settings file as the server reads it: its settings, or the defaults when the file or its
- * legacy fields are rejected, with the cause. Pure, so the CLI reads files as the server does.
+ * legacy fields are rejected, with the fault. Pure, so the CLI reads files as the server does.
  */
 function decodeSettingsFile(
   raw: string,
@@ -819,25 +1123,15 @@ function decodeSettingsFile(
   const settings: ServerSettings =
     Exit.isSuccess(decoded) && failure === undefined
       ? decoded.value
-      : // The file may hold choices we can no longer read, so opt-in behaviour stays off.
-        {
-          ...managed.defaults,
-          continueThreadsAfterServerUpdate: false,
-          usageHistoryRetentionDays: "unlimited",
-          requireConnectDeviceApproval: true,
-          enablePreviewTunnel: false,
-          enableAgentBrowserAccess: false,
-          defaultRuntimeMode: "approval-required",
-          sidebarAutoSettleAfterDays: null,
-          sidebarAutoSettleOnMerge: false,
-          promptSuggestionsEnabled: false,
-        };
+      : rejectedFileSettings(managed);
   return {
     settings,
     legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
     retiredInferenceSecrets: retiredInference?.secretNames ?? [],
     retiredCliConfig: retiredInference?.retiredCliConfig ?? false,
-    failure,
+    retiredProxy:
+      Exit.isSuccess(parsed) && isSettingsRecord(parsed.value) ? parsed.value.cliProxy : undefined,
+    failure: failure === undefined ? undefined : settingsFileFault(Cause.squash(failure)),
   };
 }
 
@@ -932,7 +1226,7 @@ function migrateLegacyProviderSettings(
         existing.driver === driver &&
         Object.keys(config).length > 0
       ) {
-        providerInstances[instanceId] = { ...existing, config };
+        providerInstances[instanceId] = retireNativeRoute({ ...existing, config });
       }
       continue;
     }
@@ -945,11 +1239,11 @@ function migrateLegacyProviderSettings(
     if (Object.keys(config).length === 0 && (enabled === undefined || enabled === driverDefault)) {
       continue;
     }
-    providerInstances[instanceId] = {
+    providerInstances[instanceId] = retireNativeRoute({
       driver,
       ...(enabled === undefined ? {} : { enabled }),
       config,
-    } satisfies ProviderInstanceConfig;
+    } satisfies ProviderInstanceConfig);
   }
 
   return {
@@ -1125,6 +1419,7 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
+  const secretProviders = yield* SecretProviderCatalog.SecretProviderCatalog;
   const sql = yield* SqlClient.SqlClient;
   const {
     settings: managed,
@@ -1140,6 +1435,7 @@ const make = Effect.gen(function* () {
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
+  const secretUseRevisions = makeSecretUseRevisions();
   const startedRef = yield* Ref.make(false);
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
   const watcherScope = yield* Scope.make("sequential");
@@ -1178,14 +1474,18 @@ const make = Effect.gen(function* () {
   });
 
   const writeSettingsAtomically = Effect.fnUntraced(
-    function* (settings: ServerSettings) {
+    function* (settings: ServerSettings, legacyProxyOnDisk: unknown) {
       const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
-      const sparseSettingsJson = yield* encodeServerSettingsJson(
+      const stored =
         managed.keepStored === undefined
           ? stripped
           : managed.keepStored(stripped, settings, yield* readStoredSettings, (key) =>
               ATOMIC_SETTINGS_KEYS.has(key),
-            ),
+            );
+      const sparseSettingsJson = yield* encodeServerSettingsJson(
+        legacyProxyOnDisk === undefined || !isSettingsRecord(stored)
+          ? stored
+          : { ...stored, cliProxy: legacyProxyOnDisk },
       );
 
       return yield* writeFileStringAtomically({
@@ -1253,18 +1553,53 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // Read from disk: `getSettings` answers a rejected file with defaults and lags an outside edit,
+  // so either could run a thread under ordinary chat when the user chose a policy.
+  const getThreadPolicyDefault = Effect.fn("ServerSettings.getThreadPolicyDefault")(function* (
+    projectId: ProjectId | null,
+  ) {
+    const policyIn = (settings: ServerSettings) =>
+      resolveProjectSettings(managed.applyLocks(settings), projectId).settings
+        .defaultThreadPolicySelection;
+    // The administrator's choice stands whatever the file holds.
+    if (managed.lockedPaths.includes("defaultThreadPolicySelection"))
+      return policyIn(managed.defaults);
+    const raw = yield* readConfigExists.pipe(
+      Effect.flatMap((exists) => (exists ? readRawConfig : Effect.undefined)),
+      Effect.tapError((cause) =>
+        Effect.logWarning("Cannot read the thread policy default", { cause }),
+      ),
+      Effect.mapError(() => new ThreadPolicyDefaultError({ problem: "unreadable" })),
+    );
+    if (raw === undefined) return policyIn(managed.defaults);
+    const file = decodeSettingsFile(raw, managed, retiredCliHomePath(pathService, stateDir));
+    return file.failure === undefined
+      ? policyIn(file.settings)
+      : yield* readRejectedThreadPolicyDefault(raw, managed, projectId);
+  });
+
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = managed.defaults;
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
     let hasRetiredPoolKeys = false;
     let retiredCliConfig = false;
+    let retiredProxy: unknown;
     let retiredInferenceSecrets: ReadonlyArray<string> = [];
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
-    let parseFailure = Option.none<unknown>();
+    let fault: SettingsFileFault | undefined;
 
-    if (yield* readConfigExists) {
+    const raw = yield* readSettingsFile(fs, settingsPath).pipe(Effect.exit);
+    if (Exit.isFailure(raw)) {
+      // A failed read says nothing about the contents, so keep the last settings read or saved.
+      settings = lastGoodSettings ?? rejectedFileSettings(managed);
+      fault = { reason: "unreadable" };
+      yield* Effect.logWarning("failed to read settings.json", {
+        path: settingsPath,
+        cause: raw.cause,
+      });
+    } else if (raw.value !== undefined) {
       const file = decodeSettingsFile(
-        yield* readRawConfig,
+        raw.value,
         managed,
         retiredCliHomePath(pathService, stateDir),
       );
@@ -1277,12 +1612,12 @@ const make = Effect.gen(function* () {
       settings = file.settings;
       retiredInferenceSecrets = file.retiredInferenceSecrets;
       retiredCliConfig = file.retiredCliConfig;
-      if (file.failure !== undefined) {
-        parseFailure = Option.some(Cause.squash(file.failure));
-        yield* Effect.logWarning("failed to parse settings.json, using defaults", {
+      retiredProxy = file.retiredProxy;
+      fault = file.failure;
+      if (fault !== undefined) {
+        yield* Effect.logWarning("settings.json was rejected, using defaults", {
           path: settingsPath,
-          issues: Cause.pretty(file.failure),
-          cause: file.failure,
+          ...fault,
         });
       }
     }
@@ -1292,7 +1627,14 @@ const make = Effect.gen(function* () {
     settings = withIdleCompaction(settings, globalIdleCompaction(settings));
 
     // A file that failed to decode must stay on disk for the user to repair.
-    const settingsFileTrusted = Option.isNone(parseFailure);
+    const settingsFileTrusted = fault === undefined;
+    const legacyProxyOnDisk =
+      isSettingsRecord(retiredProxy) &&
+      typeof retiredProxy.apiKey === "string" &&
+      retiredProxy.apiKey.length > 0 &&
+      retiredProxy.apiKey !== SECRET_REDACTED
+        ? retiredProxy
+        : undefined;
     const readProviderHistory = sql<{
       readonly providerName: string;
       readonly providerInstanceId: string | null;
@@ -1387,6 +1729,7 @@ const make = Effect.gen(function* () {
         (legacyProviders !== undefined ||
           hasRetiredPoolKeys ||
           retiredCliConfig ||
+          (retiredProxy !== undefined && legacyProxyOnDisk === undefined) ||
           retiredInferenceSecrets.length > 0)) ||
       hasLegacySourceControl
     ) {
@@ -1403,13 +1746,45 @@ const make = Effect.gen(function* () {
       for (const name of retiredSecretNames) {
         yield* secretStore.remove(name).pipe(Effect.ignore);
       }
-      yield* writeSettingsAtomically(migrated);
+      yield* writeSettingsAtomically(migrated, legacyProxyOnDisk);
       // Source control secrets move after the write, so a failed copy leaves the old name in use.
       for (const move of sourceControlMigration.secretMoves) {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
     }
-    return { settings: migrated, parseFailure };
+    if (settingsFileTrusted) lastGoodSettings = migrated;
+    return { settings: migrated, fileIssue: yield* trackFileIssue(fault), legacyProxyOnDisk };
+  });
+
+  let lastGoodSettings: ServerSettings | undefined;
+  let lastFileIssue: SettingsRejectedIssue | undefined;
+  // A read error can pass without the file changing, so no watch event would follow.
+  const recoverUnreadableFile: Effect.Effect<void> = Effect.suspend(() =>
+    readSettingsFile(fs, settingsPath).pipe(
+      Effect.andThen(revalidateAndEmit),
+      Effect.ignore,
+      Effect.delay("1 second"),
+      Effect.repeat({ while: () => lastFileIssue?.reason === "unreadable" }),
+      Effect.asVoid,
+    ),
+  );
+  /** Rereading a file with the same fault keeps its start time, so clients see one episode. */
+  const trackFileIssue = Effect.fn("serverSettings.trackFileIssue")(function* (
+    fault: SettingsFileFault | undefined,
+  ) {
+    const same =
+      fault?.reason === lastFileIssue?.reason && fault?.setting === lastFileIssue?.setting;
+    if (!same) {
+      const since = yield* Clock.currentTimeMillis;
+      lastFileIssue =
+        fault === undefined
+          ? undefined
+          : { kind: "settings.rejected", ...fault, since, path: settingsPath };
+      if (fault?.reason === "unreadable") {
+        yield* Effect.forkIn(recoverUnreadableFile, watcherScope);
+      }
+    }
+    return lastFileIssue;
   });
 
   const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
@@ -1433,12 +1808,7 @@ const make = Effect.gen(function* () {
         return secret;
       });
       for (const secret of pending.values()) {
-        const read = secretStore.get(secret.secretName);
-        const value = yield* (
-          secret.secretName === CLI_PROXY_SECRET_NAME
-            ? read.pipe(Effect.orElseSucceed(() => Option.none()))
-            : read
-        ).pipe(
+        const value = yield* secretStore.get(secret.secretName).pipe(
           Effect.mapError(
             (cause) =>
               new ServerSettingsError({
@@ -1499,6 +1869,7 @@ const make = Effect.gen(function* () {
             Effect.flatMap((settings) => {
               if (generation % 2 === 0 && generation === secretWriteGeneration) {
                 materialized = { source, value: toEffective(settings) };
+                secretUseRevisions.observe(materialized.value);
                 return Effect.succeed(materialized.value);
               }
               return materialized === null
@@ -1720,15 +2091,18 @@ const make = Effect.gen(function* () {
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    options?: { readonly allowThreadPolicyDefaultChanges?: boolean },
+    mutation?: ProviderInstanceMutation,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const { settings: current, parseFailure } = yield* reloadSettings;
-        if (Option.isSome(parseFailure)) {
+        const { settings: current, fileIssue, legacyProxyOnDisk } = yield* reloadSettings;
+        if (fileIssue !== undefined) {
+          const { reason, setting } = fileIssue;
           return yield* new ServerSettingsError({
             settingsPath,
             operation: "read-file",
-            cause: parseFailure.value,
+            fault: { reason, ...(setting === undefined ? {} : { setting }) },
           });
         }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
@@ -1766,6 +2140,12 @@ const make = Effect.gen(function* () {
             managedBy: managedPolicy?.organization,
           });
         }
+        yield* refuseThreadPolicyDefaultChange(
+          current,
+          vettedProviders.settings,
+          settingsPath,
+          options,
+        );
         // After vetting, which can keep stored variables a policy hides from clients.
         const persisted = yield* persistSettingsSecrets(
           current,
@@ -1781,16 +2161,19 @@ const make = Effect.gen(function* () {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(materializedExit.cause);
             }
-            const writeExit = yield* Effect.exit(writeSettingsAtomically(next));
+            const writeExit = yield* Effect.exit(writeSettingsAtomically(next, legacyProxyOnDisk));
             if (Exit.isFailure(writeExit)) {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(writeExit.cause);
             }
             yield* Cache.set(settingsCache, cacheKey, {
               settings: next,
-              parseFailure: Option.none(),
+              fileIssue: undefined,
+              legacyProxyOnDisk,
             });
+            lastGoodSettings = next;
             materialized = { source: next, value: toEffective(materializedExit.value) };
+            secretUseRevisions.observe(materialized.value, { patch, mutation });
             return materialized.value;
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration), Effect.tap(emitChange)),
         );
@@ -1954,25 +2337,66 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
-    updateSettings: (patch) =>
-      updateAndPersistSettings(patch, (current) =>
-        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
+    getThreadPolicyDefault,
+    getSecretUseSnapshot: (selection) =>
+      writeSemaphore.withPermits(1)(
+        getMaterializedSettings.pipe(
+          Effect.map((settings) => ({
+            settings,
+            revision: secretUseRevisions.revision(selection),
+          })),
         ),
       ),
-    updateProviderInstance: (mutation, patch = {}) =>
-      updateAndPersistSettings(patch, (current) =>
-        Effect.gen(function* () {
-          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
-          yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-          const patched = applyServerSettingsPatch(current, patch);
-          return applyProviderInstanceMutation(patched, mutation);
-        }),
+    updateSettings: (patch, options) =>
+      updateAndPersistSettings(
+        patch,
+        (current) =>
+          Effect.try({
+            try: () =>
+              applyServerSettingsPatch(
+                current,
+                prepareSecretProviderPatch(
+                  current,
+                  options?.preserveSavedPluginModelChoices
+                    ? preservePluginModelChoices(current, patch)
+                    : patch,
+                  secretProviders,
+                ),
+              ),
+            catch: (cause) =>
+              new ServerSettingsError({ settingsPath, operation: "write-secret-provider", cause }),
+          }),
+        options,
+      ),
+    updateProviderInstance: (mutation, patch = {}, options) =>
+      updateAndPersistSettings(
+        patch,
+        (current) =>
+          Effect.gen(function* () {
+            const secretPatch = yield* Effect.try({
+              try: () => prepareSecretProviderPatch(current, patch, secretProviders),
+              catch: (cause) =>
+                new ServerSettingsError({
+                  settingsPath,
+                  operation: "write-secret-provider",
+                  cause,
+                }),
+            });
+            yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+            const patched = applyServerSettingsPatch(current, secretPatch);
+            return applyProviderInstanceMutation(patched, mutation);
+          }),
+        options,
+        mutation,
       ),
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
       ),
+    getFileIssue: Cache.get(settingsCache, cacheKey).pipe(
+      Effect.map((loaded) => loaded.fileIssue),
+      Effect.orElseSucceed(() => undefined),
+    ),
     withSettingsSnapshot,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);

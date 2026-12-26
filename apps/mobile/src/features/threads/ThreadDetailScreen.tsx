@@ -162,6 +162,7 @@ import {
 } from "../../lib/layout";
 import { editPendingThreadMessage } from "../../state/edit-pending-thread-message";
 import { environmentCatalog } from "../../connection/catalog";
+import { usePluginPreviewSessionCount } from "../../state/pluginPreviews";
 import { useThreadDevicePreviewCount } from "../../state/device";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat";
 import { previewEnvironment, useThreadServerBrowserTabCount } from "../../state/preview";
@@ -240,6 +241,8 @@ import {
   ThreadComposer,
   type ThreadComposerProps,
 } from "./ThreadComposer";
+import { hasPendingPolicyApproval } from "@t3tools/client-runtime/thread-policy-approval";
+import { ThreadPolicyRecoveryNotice } from "./ThreadPolicyRecoveryNotice";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
@@ -575,6 +578,28 @@ function ThreadDetailBody(
     )
       return;
     navigation.navigate("ThreadDevicePreview", {
+      environmentId: props.environmentId,
+      threadId: props.selectedThread.id,
+    });
+  };
+  const pluginPreviewCount = usePluginPreviewSessionCount(
+    props.environmentId,
+    props.draftMode ? null : props.selectedThread.id,
+  );
+  const openPluginPreview = () => {
+    Keyboard.dismiss();
+    if (
+      openInspector(
+        { environmentId: props.environmentId, threadId: props.selectedThread.id },
+        {
+          type: "pluginPreview",
+          environmentId: props.environmentId,
+          threadId: props.selectedThread.id,
+        },
+      )
+    )
+      return;
+    navigation.navigate("ThreadPluginPreview", {
       environmentId: props.environmentId,
       threadId: props.selectedThread.id,
     });
@@ -1089,6 +1114,7 @@ function ThreadDetailBody(
     queuedCount > 0 ||
     agentsSegment !== null ||
     devicePreviewCount > 0 ||
+    pluginPreviewCount > 0 ||
     browserTabCount > 0;
   const selectedThreadFeed = props.selectedThreadFeed;
   const quietVisibleTurnItems = useQuietVisibleTurnItems(
@@ -1949,6 +1975,11 @@ function ThreadDetailBody(
                         ? { count: devicePreviewCount, onPress: openDevicePreview }
                         : null
                     }
+                    pluginPreview={
+                      pluginPreviewCount > 0
+                        ? { count: pluginPreviewCount, onPress: openPluginPreview }
+                        : null
+                    }
                     browserPreview={
                       browserTabCount > 0
                         ? { count: browserTabCount, onPress: () => openBrowserPreview() }
@@ -2152,7 +2183,7 @@ function ThreadDetailBody(
                             maxHeight={pendingUserInputMaxHeight}
                             collapsed={userInputCollapsed}
                             onToggleCollapsed={handleToggleUserInputCollapsed}
-                            onStopThread={props.onStopThread}
+                            {...(props.canStopThread ? { onStopThread: props.onStopThread } : {})}
                             cardProgress={userInputCardProgress}
                             cardCoverage={userInputCardCoverage}
                             onLayout={
@@ -2218,6 +2249,13 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
+                      {!props.draftMode && props.selectedThreadDetailRef ? (
+                        <ThreadPolicyRecoveryForThread
+                          environmentId={props.environmentId}
+                          projectId={props.selectedThread.projectId}
+                          threadRef={props.selectedThreadDetailRef}
+                        />
+                      ) : null}
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
                         canOperateThread={props.canOperateThread}
@@ -2334,5 +2372,29 @@ function ThreadDetailBody(
         />
       ) : null}
     </View>
+  );
+}
+
+function ThreadPolicyRecoveryForThread(props: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: EnvironmentThreadShell["projectId"];
+  readonly threadRef: NonNullable<ThreadDetailScreenProps["selectedThreadDetailRef"]>;
+}) {
+  const policy = useAtomValue(
+    environmentThreadDetails.quietThreadAtom(props.threadRef),
+    (thread) => thread?.projection.thread.policy,
+  );
+  const approvalsWaiting = useAtomValue(
+    environmentThreadDetails.quietThreadAtom(props.threadRef),
+    (thread) => hasPendingPolicyApproval(thread?.projection.turnItems),
+  );
+  return (
+    <ThreadPolicyRecoveryNotice
+      environmentId={props.environmentId}
+      projectId={props.projectId}
+      threadId={props.threadRef.threadId}
+      policy={policy}
+      approvalsWaiting={approvalsWaiting}
+    />
   );
 }
